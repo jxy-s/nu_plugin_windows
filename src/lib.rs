@@ -8,6 +8,8 @@ mod reg;
 mod svc;
 #[cfg(feature = "winerr")]
 mod winerr;
+#[cfg(feature = "wmi")]
+mod wmi;
 pub mod win_util;
 
 use nu_plugin::{EngineInterface, EvaluatedCall, Plugin, PluginCommand, SimplePluginCommand};
@@ -33,6 +35,8 @@ impl Plugin for WindowsPlugin {
         cmds.extend(svc::commands());
         #[cfg(feature = "winerr")]
         cmds.extend(winerr::commands());
+        #[cfg(feature = "wmi")]
+        cmds.extend(wmi::commands());
         cmds
     }
 }
