@@ -5,7 +5,8 @@ use nu_plugin::{
 };
 use nu_protocol::engine::{ArgType, ExperimentalMarker};
 use nu_protocol::{
-    Category, DynamicSuggestion, LabeledError, Signature, SyntaxShape, Type, Value, record,
+    Category, DynamicSuggestion, LabeledError, PipelineData, Signature, Span, SyntaxShape, Type,
+    Value, record,
 };
 
 use crate::WindowsPlugin;
@@ -15,9 +16,18 @@ use crate::win_util::win32_code_error;
 use win32::{clear, get_files, get_raw_format, get_text, list_formats, set_text};
 
 const CLIP_FORMATS: &[(&str, &str)] = &[
-    ("md", "Aligned Markdown table (default)"),
-    ("tsv", "Tab-separated values (for spreadsheets)"),
-    ("csv", "Comma-separated values"),
+    ("md", "Pretty-printed Markdown table (`to md --pretty`, default)"),
+    ("json", "JSON text (`to json`)"),
+    ("yaml", "YAML text (`to yaml`)"),
+    ("toml", "TOML text (`to toml`)"),
+    ("csv", "CSV text (`to csv`)"),
+    ("tsv", "TSV text (`to tsv`)"),
+    ("nuon", "Nushell Object Notation (`to nuon`)"),
+    ("html", "HTML table (`to html`)"),
+    ("text", "Plain text (`to text`)"),
+    ("xml", "XML text (`to xml`)"),
+    ("kdl", "KDL text (`to kdl`)"),
+    ("dotenv", ".env text (`to dotenv`)"),
 ];
 
 pub fn commands() -> Vec<Box<dyn PluginCommand<Plugin = WindowsPlugin>>> {
@@ -52,7 +62,7 @@ impl SimplePluginCommand for Clip {
             .named(
                 "format",
                 SyntaxShape::String,
-                "Table format when copying tables: 'md' (default), 'tsv', or 'csv'.",
+                "Nushell `to <format>` converter for structured input (default: 'md'; e.g. json, yaml, csv, tsv, nuon, html, text).",
                 Some('f'),
             )
             .input_output_types(vec![
@@ -65,14 +75,14 @@ impl SimplePluginCommand for Clip {
     fn run(
         &self,
         _plugin: &WindowsPlugin,
-        _engine: &EngineInterface,
+        engine: &EngineInterface,
         call: &EvaluatedCall,
         input: &Value,
     ) -> Result<Value, LabeledError> {
         let span = call.head;
         if !input.is_nothing() {
-            let fmt = parse_table_format(call)?;
-            let text = value_to_clipboard_text(input, fmt);
+            let fmt: Option<String> = call.get_flag("format")?;
+            let text = format_for_clipboard(engine, input, fmt.as_deref(), span)?;
             set_text(&text)
                 .map_err(|c| win32_code_error(c, "failed to write to clipboard", span))?;
             return Ok(input.clone());
@@ -107,160 +117,61 @@ impl SimplePluginCommand for Clip {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default)]
-enum TableFormat {
-    #[default]
-    Markdown,
-    Tsv,
-    Csv,
-}
+/// Convert `input` to clipboard text using Nushell's built-in `to <format>` command.
+/// Plain strings are copied verbatim unless an explicit `--format` is requested.
+fn format_for_clipboard(
+    engine: &EngineInterface,
+    input: &Value,
+    explicit_fmt: Option<&str>,
+    span: Span,
+) -> Result<String, LabeledError> {
+    if explicit_fmt.is_none() {
+        if let Value::String { val, .. } = input {
+            return Ok(val.clone());
+        }
+    }
 
-fn parse_table_format(call: &EvaluatedCall) -> Result<TableFormat, LabeledError> {
-    match call.get_flag_value("format") {
-        Some(val) => {
-            let span = val.span();
-            let s = val.coerce_into_string().map_err(|_| {
-                LabeledError::new("invalid --format flag")
-                    .with_label("expected 'md', 'tsv', or 'csv'", span)
+    let fmt = explicit_fmt.unwrap_or("md").trim().to_ascii_lowercase();
+    let decl_name = format!("to {fmt}");
+
+    if let Ok(Some(decl_id)) = engine.find_decl(&decl_name) {
+        let mut sub_call = EvaluatedCall::new(span);
+        if fmt == "md" {
+            let pretty_flag = nu_protocol::Spanned {
+                item: "pretty",
+                span,
+            };
+            sub_call = sub_call.with_named(pretty_flag, Value::bool(true, span));
+        }
+        let out = engine
+            .call_decl(
+                decl_id,
+                sub_call,
+                PipelineData::value(input.clone(), None),
+                true,
+                false,
+            )
+            .map_err(|e| {
+                LabeledError::new(format!("`{decl_name}` failed: {e}"))
+                    .with_label("format conversion failed", span)
             })?;
-            match s.to_ascii_lowercase().as_str() {
-                "md" | "markdown" => Ok(TableFormat::Markdown),
-                "tsv" | "tab" => Ok(TableFormat::Tsv),
-                "csv" => Ok(TableFormat::Csv),
-                other => Err(LabeledError::new(format!(
-                    "invalid --format '{other}'; expected 'md', 'tsv', or 'csv'"
-                ))
-                .with_label("invalid format", span)),
-            }
-        }
-        None => Ok(TableFormat::Markdown),
-    }
-}
-
-/// Convert any Nushell value into human/paste-friendly clipboard text.
-/// Tables default to aligned Markdown (or TSV/CSV via `--format`), lists become newline-separated lines,
-/// and records become aligned `key: value` lines.
-fn value_to_clipboard_text(val: &Value, fmt: TableFormat) -> String {
-    match val {
-        Value::String { val, .. } => val.clone(),
-        Value::List { vals, .. } => {
-            if vals.is_empty() {
-                return String::new();
-            }
-            if vals.iter().all(|v| matches!(v, Value::Record { .. })) {
-                let mut cols: Vec<String> = Vec::new();
-                for item in vals {
-                    if let Value::Record { val: rec, .. } = item {
-                        for (k, _) in rec.iter() {
-                            if !cols.iter().any(|c| c == k) {
-                                cols.push(k.clone());
-                            }
-                        }
-                    }
-                }
-                let rows: Vec<Vec<String>> = vals
-                    .iter()
-                    .filter_map(|item| match item {
-                        Value::Record { val: rec, .. } => Some(
-                            cols.iter()
-                                .map(|c| match rec.get(c) {
-                                    Some(v) => scalar_text(v),
-                                    None => String::new(),
-                                })
-                                .collect(),
-                        ),
-                        _ => None,
-                    })
-                    .collect();
-
-                return match fmt {
-                    TableFormat::Markdown => format_markdown_table(&cols, &rows),
-                    TableFormat::Tsv => {
-                        let mut lines = Vec::with_capacity(rows.len() + 1);
-                        lines.push(cols.join("\t"));
-                        for row in &rows {
-                            lines.push(row.join("\t"));
-                        }
-                        lines.join("\n")
-                    }
-                    TableFormat::Csv => {
-                        let mut lines = Vec::with_capacity(rows.len() + 1);
-                        lines.push(cols.iter().map(|c| csv_escape(c)).collect::<Vec<_>>().join(","));
-                        for row in &rows {
-                            lines.push(
-                                row.iter()
-                                    .map(|c| csv_escape(c))
-                                    .collect::<Vec<_>>()
-                                    .join(","),
-                            );
-                        }
-                        lines.join("\n")
-                    }
-                };
-            }
-            vals.iter().map(scalar_text).collect::<Vec<_>>().join("\n")
-        }
-        Value::Record { val: rec, .. } => rec
-            .iter()
-            .map(|(k, v)| format!("{k}: {}", scalar_text(v)))
-            .collect::<Vec<_>>()
-            .join("\n"),
-        other => scalar_text(other),
-    }
-}
-
-fn format_markdown_table(cols: &[String], rows: &[Vec<String>]) -> String {
-    let escape_cell = |s: &str| s.replace('|', "\\|").replace('\r', "").replace('\n', " ");
-
-    let escaped_cols: Vec<String> = cols.iter().map(|c| escape_cell(c)).collect();
-    let escaped_rows: Vec<Vec<String>> = rows
-        .iter()
-        .map(|r| r.iter().map(|c| escape_cell(c)).collect())
-        .collect();
-
-    let mut widths: Vec<usize> = escaped_cols.iter().map(|c| c.chars().count().max(3)).collect();
-    for row in &escaped_rows {
-        for (i, cell) in row.iter().enumerate() {
-            if let Some(w) = widths.get_mut(i) {
-                *w = (*w).max(cell.chars().count());
-            }
-        }
+        let val = out.into_value(span).map_err(|e| {
+            LabeledError::new(format!("failed to read `{decl_name}` output: {e}"))
+                .with_label("format read failed", span)
+        })?;
+        return Ok(val
+            .coerce_into_string()
+            .unwrap_or_else(|_| input.to_expanded_string(", ", &nu_protocol::Config::default())));
     }
 
-    let format_row = |cells: &[String]| -> String {
-        let inner: Vec<String> = cells
-            .iter()
-            .enumerate()
-            .map(|(i, c)| format!("{:<width$}", c, width = widths[i]))
-            .collect();
-        format!("| {} |", inner.join(" | "))
-    };
-
-    let sep: Vec<String> = widths.iter().map(|&w| "-".repeat(w)).collect();
-
-    let mut lines = Vec::with_capacity(escaped_rows.len() + 2);
-    lines.push(format_row(&escaped_cols));
-    lines.push(format!("| {} |", sep.join(" | ")));
-    for row in &escaped_rows {
-        lines.push(format_row(row));
+    if explicit_fmt.is_some() {
+        return Err(LabeledError::new(format!(
+            "unknown format '{fmt}' (no `{decl_name}` command found in Nushell)"
+        ))
+        .with_label("unsupported --format", span));
     }
-    lines.join("\n")
-}
 
-fn csv_escape(s: &str) -> String {
-    if s.contains([',', '"', '\n', '\r']) {
-        format!("\"{}\"", s.replace('"', "\"\""))
-    } else {
-        s.to_string()
-    }
-}
-
-fn scalar_text(val: &Value) -> String {
-    match val {
-        Value::Nothing { .. } => String::new(),
-        Value::String { val, .. } => val.clone(),
-        other => other.to_expanded_string(", ", &nu_protocol::Config::default()),
-    }
+    Ok(input.to_expanded_string(", ", &nu_protocol::Config::default()))
 }
 
 // ---------------------------------------------------------------------------
@@ -367,7 +278,7 @@ impl SimplePluginCommand for ClipSet {
             .named(
                 "format",
                 SyntaxShape::String,
-                "Table format when copying tables: 'md' (default), 'tsv', or 'csv'.",
+                "Nushell `to <format>` converter for structured input (default: 'md'; e.g. json, yaml, csv, tsv, nuon, html, text).",
                 Some('f'),
             )
             .input_output_types(vec![
@@ -381,15 +292,17 @@ impl SimplePluginCommand for ClipSet {
     fn run(
         &self,
         _plugin: &WindowsPlugin,
-        _engine: &EngineInterface,
+        engine: &EngineInterface,
         call: &EvaluatedCall,
         input: &Value,
     ) -> Result<Value, LabeledError> {
         let span = call.head;
-        let fmt = parse_table_format(call)?;
+        let fmt: Option<String> = call.get_flag("format")?;
         let text = match call.opt::<String>(0)? {
             Some(s) => s,
-            None if !input.is_nothing() => value_to_clipboard_text(input, fmt),
+            None if !input.is_nothing() => {
+                format_for_clipboard(engine, input, fmt.as_deref(), span)?
+            }
             None => {
                 return Err(LabeledError::new("missing text to copy")
                     .with_label("pass a string argument or pipe input in", span));
@@ -519,37 +432,5 @@ mod tests {
 
         // Bare `clip` with no input reads without error.
         let _ = test.eval("clip").unwrap();
-    }
-
-    #[test]
-    fn table_and_record_format_for_clipboard() {
-        let span = nu_protocol::Span::test_data();
-        let table = nu_protocol::Value::list(
-            vec![
-                nu_protocol::Value::record(
-                    nu_protocol::record! {
-                        "a" => nu_protocol::Value::int(1, span),
-                        "b" => nu_protocol::Value::string("x", span),
-                    },
-                    span,
-                ),
-                nu_protocol::Value::record(
-                    nu_protocol::record! {
-                        "a" => nu_protocol::Value::int(2, span),
-                        "b" => nu_protocol::Value::string("y", span),
-                    },
-                    span,
-                ),
-            ],
-            span,
-        );
-        assert_eq!(
-            super::value_to_clipboard_text(&table, super::TableFormat::Markdown),
-            "| a   | b   |\n| --- | --- |\n| 1   | x   |\n| 2   | y   |"
-        );
-        assert_eq!(
-            super::value_to_clipboard_text(&table, super::TableFormat::Tsv),
-            "a\tb\n1\tx\n2\ty"
-        );
     }
 }
