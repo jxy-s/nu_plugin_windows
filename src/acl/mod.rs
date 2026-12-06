@@ -259,23 +259,23 @@ fn enrich_record(
                 Some(s) => Value::string(s, span),
                 None => Value::nothing(span),
             };
-            rec.push("owner", owner_val);
-            rec.push("owner_sid", sid_val);
-            rec.push("ace_count", Value::int(info.aces.len() as i64, span));
+            rec.insert("owner", owner_val);
+            rec.insert("owner_sid", sid_val);
+            rec.insert("ace_count", Value::int(info.aces.len() as i64, span));
             if include_sddl {
                 let sddl_val = match info.sddl {
                     Some(s) => Value::string(s, span),
                     None => Value::nothing(span),
                 };
-                rec.push("sddl", sddl_val);
+                rec.insert("sddl", sddl_val);
             }
         }
         None => {
-            rec.push("owner", Value::nothing(span));
-            rec.push("owner_sid", Value::nothing(span));
-            rec.push("ace_count", Value::nothing(span));
+            rec.insert("owner", Value::nothing(span));
+            rec.insert("owner_sid", Value::nothing(span));
+            rec.insert("ace_count", Value::nothing(span));
             if include_sddl {
-                rec.push("sddl", Value::nothing(span));
+                rec.insert("sddl", Value::nothing(span));
             }
         }
     }

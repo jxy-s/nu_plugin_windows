@@ -407,20 +407,20 @@ fn enrich_record(val: &Value, col: &str, span: Span) -> Result<Value, LabeledErr
     match pid {
         Some(p) => {
             let extra = inspect_process_basic(p);
-            rec.push("session_id", opt_u32(extra.session_id, span));
-            rec.push("user", opt_string(extra.user, span));
-            rec.push("integrity", opt_str(extra.integrity, span));
-            rec.push("elevated", opt_bool(extra.elevated, span));
-            rec.push("wow64", opt_bool(extra.wow64, span));
-            rec.push("path", opt_string(extra.path, span));
+            rec.insert("session_id", opt_u32(extra.session_id, span));
+            rec.insert("user", opt_string(extra.user, span));
+            rec.insert("integrity", opt_str(extra.integrity, span));
+            rec.insert("elevated", opt_bool(extra.elevated, span));
+            rec.insert("wow64", opt_bool(extra.wow64, span));
+            rec.insert("path", opt_string(extra.path, span));
         }
         None => {
-            rec.push("session_id", Value::nothing(span));
-            rec.push("user", Value::nothing(span));
-            rec.push("integrity", Value::nothing(span));
-            rec.push("elevated", Value::nothing(span));
-            rec.push("wow64", Value::nothing(span));
-            rec.push("path", Value::nothing(span));
+            rec.insert("session_id", Value::nothing(span));
+            rec.insert("user", Value::nothing(span));
+            rec.insert("integrity", Value::nothing(span));
+            rec.insert("elevated", Value::nothing(span));
+            rec.insert("wow64", Value::nothing(span));
+            rec.insert("path", Value::nothing(span));
         }
     }
 
