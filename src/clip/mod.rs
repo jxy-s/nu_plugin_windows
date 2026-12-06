@@ -10,11 +10,78 @@ use win32::{clear, get_files, get_raw_format, get_text, list_formats, set_text};
 
 pub fn commands() -> Vec<Box<dyn PluginCommand<Plugin = WindowsPlugin>>> {
     vec![
+        Box::new(Clip),
         Box::new(ClipGet),
         Box::new(ClipSet),
         Box::new(ClipFormats),
         Box::new(ClipClear),
     ]
+}
+
+// ---------------------------------------------------------------------------
+// clip (smart shorthand: pipe in to set, no input to get)
+// ---------------------------------------------------------------------------
+
+struct Clip;
+
+impl SimplePluginCommand for Clip {
+    type Plugin = WindowsPlugin;
+
+    fn name(&self) -> &str {
+        "clip"
+    }
+
+    fn description(&self) -> &str {
+        "Get or set the Windows clipboard (pipe input in to copy; run with no input to read)."
+    }
+
+    fn signature(&self) -> Signature {
+        Signature::build(SimplePluginCommand::name(self))
+            .input_output_types(vec![
+                (Type::Nothing, Type::Any),
+                (Type::String, Type::Nothing),
+                (Type::Any, Type::Nothing),
+            ])
+            .category(Category::System)
+    }
+
+    fn run(
+        &self,
+        _plugin: &WindowsPlugin,
+        _engine: &EngineInterface,
+        call: &EvaluatedCall,
+        input: &Value,
+    ) -> Result<Value, LabeledError> {
+        let span = call.head;
+        if !input.is_nothing() {
+            let text = input
+                .coerce_str()
+                .map(|c| c.into_owned())
+                .map_err(|_| {
+                    LabeledError::new(format!(
+                        "cannot convert {} to clipboard text (pipe through `to text` or `to json` first)",
+                        input.get_type()
+                    ))
+                    .with_label("expected string-coercible value", input.span())
+                })?;
+            set_text(&text)
+                .map_err(|c| win32_code_error(c, "failed to write to clipboard", span))?;
+            return Ok(Value::nothing(span));
+        }
+
+        if let Some(text) =
+            get_text().map_err(|c| win32_code_error(c, "failed to read clipboard text", span))?
+        {
+            return Ok(Value::string(text, span));
+        }
+        if let Some(files) =
+            get_files().map_err(|c| win32_code_error(c, "failed to read clipboard files", span))?
+        {
+            let vals = files.into_iter().map(|s| Value::string(s, span)).collect();
+            return Ok(Value::list(vals, span));
+        }
+        Ok(Value::nothing(span))
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -258,5 +325,8 @@ mod tests {
             .into_value(nu_protocol::Span::test_data())
             .unwrap();
         assert!(val.as_list().is_ok());
+
+        // Bare `clip` with no input reads without error.
+        let _ = test.eval("clip").unwrap();
     }
 }
