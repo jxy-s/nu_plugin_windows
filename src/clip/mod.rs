@@ -32,15 +32,14 @@ impl SimplePluginCommand for Clip {
     }
 
     fn description(&self) -> &str {
-        "Get or set the Windows clipboard (pipe input in to copy; run with no input to read)."
+        "Get or set the Windows clipboard (no input reads; piped input copies and passes input through)."
     }
 
     fn signature(&self) -> Signature {
         Signature::build(SimplePluginCommand::name(self))
             .input_output_types(vec![
                 (Type::Nothing, Type::Any),
-                (Type::String, Type::Nothing),
-                (Type::Any, Type::Nothing),
+                (Type::Any, Type::Any),
             ])
             .category(Category::System)
     }
@@ -54,19 +53,10 @@ impl SimplePluginCommand for Clip {
     ) -> Result<Value, LabeledError> {
         let span = call.head;
         if !input.is_nothing() {
-            let text = input
-                .coerce_str()
-                .map(|c| c.into_owned())
-                .map_err(|_| {
-                    LabeledError::new(format!(
-                        "cannot convert {} to clipboard text (pipe through `to text` or `to json` first)",
-                        input.get_type()
-                    ))
-                    .with_label("expected string-coercible value", input.span())
-                })?;
+            let text = value_to_clipboard_text(input);
             set_text(&text)
                 .map_err(|c| win32_code_error(c, "failed to write to clipboard", span))?;
-            return Ok(Value::nothing(span));
+            return Ok(input.clone());
         }
 
         if let Some(text) =
@@ -81,6 +71,61 @@ impl SimplePluginCommand for Clip {
             return Ok(Value::list(vals, span));
         }
         Ok(Value::nothing(span))
+    }
+}
+
+/// Convert any Nushell value into human/paste-friendly clipboard text.
+/// Tables become TSV, lists become newline-separated lines, records become `key: value` lines.
+fn value_to_clipboard_text(val: &Value) -> String {
+    match val {
+        Value::String { val, .. } => val.clone(),
+        Value::List { vals, .. } => {
+            if vals.is_empty() {
+                return String::new();
+            }
+            if vals.iter().all(|v| matches!(v, Value::Record { .. })) {
+                let mut cols: Vec<String> = Vec::new();
+                for item in vals {
+                    if let Value::Record { val: rec, .. } = item {
+                        for (k, _) in rec.iter() {
+                            if !cols.iter().any(|c| c == k) {
+                                cols.push(k.clone());
+                            }
+                        }
+                    }
+                }
+                let mut lines = Vec::with_capacity(vals.len() + 1);
+                lines.push(cols.join("\t"));
+                for item in vals {
+                    if let Value::Record { val: rec, .. } = item {
+                        let row: Vec<String> = cols
+                            .iter()
+                            .map(|c| match rec.get(c) {
+                                Some(v) => scalar_text(v),
+                                None => String::new(),
+                            })
+                            .collect();
+                        lines.push(row.join("\t"));
+                    }
+                }
+                return lines.join("\n");
+            }
+            vals.iter().map(scalar_text).collect::<Vec<_>>().join("\n")
+        }
+        Value::Record { val: rec, .. } => rec
+            .iter()
+            .map(|(k, v)| format!("{k}: {}", scalar_text(v)))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        other => scalar_text(other),
+    }
+}
+
+fn scalar_text(val: &Value) -> String {
+    match val {
+        Value::Nothing { .. } => String::new(),
+        Value::String { val, .. } => val.clone(),
+        other => other.to_expanded_string(", ", &nu_protocol::Config::default()),
     }
 }
 
@@ -203,19 +248,10 @@ impl SimplePluginCommand for ClipSet {
         let span = call.head;
         let text = match call.opt::<String>(0)? {
             Some(s) => s,
-            None if !input.is_nothing() => input
-                .coerce_str()
-                .map(|c| c.into_owned())
-                .map_err(|_| {
-                    LabeledError::new(format!(
-                        "cannot convert {} to clipboard text (pipe through `to text` or `to json` first)",
-                        input.get_type()
-                    ))
-                    .with_label("expected string-coercible value", input.span())
-                })?,
+            None if !input.is_nothing() => value_to_clipboard_text(input),
             None => {
                 return Err(LabeledError::new("missing text to copy")
-                    .with_label("pass a string argument or pipe text in", span));
+                    .with_label("pass a string argument or pipe input in", span));
             }
         };
 
@@ -328,5 +364,30 @@ mod tests {
 
         // Bare `clip` with no input reads without error.
         let _ = test.eval("clip").unwrap();
+    }
+
+    #[test]
+    fn table_and_record_format_for_clipboard() {
+        let span = nu_protocol::Span::test_data();
+        let table = nu_protocol::Value::list(
+            vec![
+                nu_protocol::Value::record(
+                    nu_protocol::record! {
+                        "a" => nu_protocol::Value::int(1, span),
+                        "b" => nu_protocol::Value::string("x", span),
+                    },
+                    span,
+                ),
+                nu_protocol::Value::record(
+                    nu_protocol::record! {
+                        "a" => nu_protocol::Value::int(2, span),
+                        "b" => nu_protocol::Value::string("y", span),
+                    },
+                    span,
+                ),
+            ],
+            span,
+        );
+        assert_eq!(super::value_to_clipboard_text(&table), "a\tb\n1\tx\n2\ty");
     }
 }
