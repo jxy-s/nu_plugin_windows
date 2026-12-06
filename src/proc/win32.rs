@@ -1,8 +1,16 @@
+use std::collections::HashMap;
 use std::ffi::c_void;
+use std::sync::mpsc;
+use std::thread;
+use std::time::Duration;
 
 use windows::Win32::Foundation::{
-    CloseHandle, DUPLICATE_HANDLE_OPTIONS, DuplicateHandle, HANDLE, HLOCAL, INVALID_HANDLE_VALUE,
-    LocalFree, WIN32_ERROR,
+    CloseHandle, DUPLICATE_CLOSE_SOURCE, DUPLICATE_HANDLE_OPTIONS, DuplicateHandle, HANDLE, HLOCAL,
+    INVALID_HANDLE_VALUE, LocalFree, WIN32_ERROR,
+};
+use windows::Win32::Storage::FileSystem::{
+    FILE_NAME_NORMALIZED, GETFINALPATHNAMEBYHANDLE_FLAGS, GetFinalPathNameByHandleW,
+    VOLUME_NAME_DOS,
 };
 use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
 use windows::Win32::Security::{
@@ -104,6 +112,8 @@ pub struct ModuleInfo {
 
 #[derive(Debug, Clone)]
 pub struct HandleInfo {
+    pub pid: u32,
+    pub process: String,
     pub handle: u64,
     pub obj_type: String,
     pub access: u32,
@@ -589,7 +599,43 @@ fn query_unicode_object_info(
     if s.is_empty() { None } else { Some(s) }
 }
 
-pub fn list_handles(pid: u32) -> Result<Vec<HandleInfo>, WIN32_ERROR> {
+/// Resolve a `File` handle path with a short timeout so blocking synchronous named pipes never hang.
+fn resolve_file_handle_name(handle: HANDLE, granted_access: u32) -> Option<String> {
+    // Classic Win32 pipe access masks that frequently block indefinitely on name queries.
+    if matches!(
+        granted_access,
+        0x0012_019F | 0x001A_019F | 0x0012_0189 | 0x0016_019F | 0x0010_0000
+    ) {
+        return None;
+    }
+
+    let raw = handle.0 as usize;
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let h = HANDLE(raw as *mut c_void);
+        let mut buf = vec![0u16; 1024];
+        let flags = GETFINALPATHNAMEBYHANDLE_FLAGS(FILE_NAME_NORMALIZED.0 | VOLUME_NAME_DOS.0);
+        let len = unsafe { GetFinalPathNameByHandleW(h, &mut buf, flags) };
+        let res = if len > 0 && (len as usize) < buf.len() {
+            let s = from_wide_slice(&buf[..len as usize]);
+            Some(s.strip_prefix(r"\\?\").unwrap_or(&s).to_string())
+        } else {
+            None
+        };
+        let _ = tx.send(res);
+    });
+
+    rx.recv_timeout(Duration::from_millis(20)).ok().flatten()
+}
+
+pub struct HandleQueryOptions {
+    pub pid: Option<u32>,
+    pub type_filter: Option<String>,
+    pub name_filter: Option<String>,
+    pub resolve_files: bool,
+}
+
+pub fn list_handles(opts: &HandleQueryOptions) -> Result<Vec<HandleInfo>, WIN32_ERROR> {
     let ntdll_wide = to_wide("ntdll.dll");
     let ntdll = unsafe { GetModuleHandleW(PCWSTR(ntdll_wide.as_ptr())) }
         .map_err(|_| last_win32_error())?;
@@ -604,7 +650,7 @@ pub fn list_handles(pid: u32) -> Result<Vec<HandleInfo>, WIN32_ERROR> {
     let nt_qsi: NtQuerySystemInformationFn = unsafe { std::mem::transmute(qsi_ptr) };
     let nt_qo: NtQueryObjectFn = unsafe { std::mem::transmute(qo_ptr) };
 
-    let mut buf = vec![0u8; 1024 * 1024];
+    let mut buf = vec![0u8; 2 * 1024 * 1024];
     loop {
         let mut needed = 0u32;
         let status = unsafe {
@@ -626,15 +672,21 @@ pub fn list_handles(pid: u32) -> Result<Vec<HandleInfo>, WIN32_ERROR> {
         break;
     }
 
-    let is_self = pid == std::process::id();
-    let proc_guard = if is_self {
-        None
-    } else {
-        unsafe { OpenProcess(PROCESS_DUP_HANDLE, false, pid) }
-            .ok()
-            .map(WinHandle)
-    };
+    let proc_names: HashMap<u32, String> = list_process_ids_fast()
+        .unwrap_or_default()
+        .into_iter()
+        .collect();
+    let self_pid = std::process::id();
     let current_proc = unsafe { GetCurrentProcess() };
+    let mut proc_cache: HashMap<u32, Option<WinHandle>> = HashMap::new();
+    // ObjectTypeIndex -> type name cache avoids redundant NtQueryObject(ObjectTypeInformation) calls.
+    let mut type_cache: HashMap<u16, String> = HashMap::new();
+
+    let type_needle = opts.type_filter.as_ref().map(|s| s.to_ascii_lowercase());
+    let name_needle = opts.name_filter.as_ref().map(|s| s.to_ascii_lowercase());
+    let resolve_files = opts.resolve_files
+        || name_needle.is_some()
+        || type_needle.as_deref() == Some("file");
 
     let header = unsafe { &*buf.as_ptr().cast::<SystemHandleInformationEx>() };
     let count = header.number_of_handles;
@@ -643,53 +695,106 @@ pub fn list_handles(pid: u32) -> Result<Vec<HandleInfo>, WIN32_ERROR> {
     let mut out = Vec::new();
     for i in 0..count {
         let entry = unsafe { &*base_ptr.add(i) };
-        if entry.unique_process_id != pid as usize {
-            continue;
+        let entry_pid = entry.unique_process_id as u32;
+        if let Some(want_pid) = opts.pid {
+            if entry_pid != want_pid {
+                continue;
+            }
         }
 
+        // Fast-path skip when type index is already known not to match `--type`.
+        if let Some(ref want_type) = type_needle {
+            if let Some(cached_ty) = type_cache.get(&entry.object_type_index) {
+                if !cached_ty.eq_ignore_ascii_case(want_type) {
+                    continue;
+                }
+            }
+        }
+
+        let is_self = entry_pid == self_pid;
         let mut dup_guard: Option<WinHandle> = None;
         let inspect_handle = if is_self {
             Some(HANDLE(entry.handle_value as *mut c_void))
-        } else if let Some(ref src_proc) = proc_guard {
-            let mut dup = HANDLE::default();
-            let ok = unsafe {
-                DuplicateHandle(
-                    src_proc.0,
-                    HANDLE(entry.handle_value as *mut c_void),
-                    current_proc,
-                    &mut dup,
-                    0,
-                    false,
-                    DUPLICATE_HANDLE_OPTIONS(0),
-                )
-            };
-            if ok.is_ok() {
-                dup_guard = Some(WinHandle(dup));
-                Some(dup)
+        } else {
+            let src = proc_cache.entry(entry_pid).or_insert_with(|| {
+                unsafe { OpenProcess(PROCESS_DUP_HANDLE, false, entry_pid) }
+                    .ok()
+                    .map(WinHandle)
+            });
+            if let Some(src_proc) = src.as_ref() {
+                let mut dup = HANDLE::default();
+                let ok = unsafe {
+                    DuplicateHandle(
+                        src_proc.0,
+                        HANDLE(entry.handle_value as *mut c_void),
+                        current_proc,
+                        &mut dup,
+                        0,
+                        false,
+                        DUPLICATE_HANDLE_OPTIONS(0),
+                    )
+                };
+                if ok.is_ok() {
+                    dup_guard = Some(WinHandle(dup));
+                    Some(dup)
+                } else {
+                    None
+                }
             } else {
                 None
             }
-        } else {
-            None
         };
 
-        let (obj_type, name) = match inspect_handle {
-            Some(h) => {
-                let ty = query_unicode_object_info(nt_qo, h, OBJECT_TYPE_INFORMATION)
-                    .unwrap_or_else(|| format!("Type({})", entry.object_type_index));
-                // Skip ObjectNameInformation on File handles to avoid blocking on synchronous named pipes.
-                let nm = if ty == "File" {
-                    None
-                } else {
-                    query_unicode_object_info(nt_qo, h, OBJECT_NAME_INFORMATION)
-                };
-                (ty, nm)
+        let obj_type = if let Some(cached) = type_cache.get(&entry.object_type_index) {
+            cached.clone()
+        } else if let Some(h) = inspect_handle {
+            if let Some(ty) = query_unicode_object_info(nt_qo, h, OBJECT_TYPE_INFORMATION) {
+                type_cache.insert(entry.object_type_index, ty.clone());
+                ty
+            } else {
+                format!("Type({})", entry.object_type_index)
             }
-            None => (format!("Type({})", entry.object_type_index), None),
+        } else {
+            format!("Type({})", entry.object_type_index)
+        };
+
+        if let Some(ref want_type) = type_needle {
+            if !obj_type.eq_ignore_ascii_case(want_type) {
+                drop(dup_guard);
+                continue;
+            }
+        }
+
+        let name = match inspect_handle {
+            Some(h) if obj_type == "File" => {
+                if resolve_files {
+                    resolve_file_handle_name(h, entry.granted_access)
+                } else {
+                    None
+                }
+            }
+            Some(h) => query_unicode_object_info(nt_qo, h, OBJECT_NAME_INFORMATION),
+            None => None,
         };
         drop(dup_guard);
 
+        if let Some(ref needle) = name_needle {
+            let matched = name
+                .as_ref()
+                .is_some_and(|n| n.to_ascii_lowercase().contains(needle));
+            if !matched {
+                continue;
+            }
+        }
+
+        let process = proc_names
+            .get(&entry_pid)
+            .cloned()
+            .unwrap_or_default();
+
         out.push(HandleInfo {
+            pid: entry_pid,
+            process,
             handle: entry.handle_value as u64,
             obj_type,
             access: entry.granted_access,
@@ -699,4 +804,27 @@ pub fn list_handles(pid: u32) -> Result<Vec<HandleInfo>, WIN32_ERROR> {
     }
 
     Ok(out)
+}
+
+/// Force-close a handle in a target process using `DuplicateHandle(..., DUPLICATE_CLOSE_SOURCE)`.
+pub fn close_remote_handle(pid: u32, handle_val: u64) -> Result<(), WIN32_ERROR> {
+    let proc_raw =
+        unsafe { OpenProcess(PROCESS_DUP_HANDLE, false, pid) }.map_err(|_| last_win32_error())?;
+    let proc_guard = WinHandle(proc_raw);
+
+    let ok = unsafe {
+        DuplicateHandle(
+            proc_guard.0,
+            HANDLE(handle_val as *mut c_void),
+            HANDLE::default(),
+            std::ptr::null_mut(),
+            0,
+            false,
+            DUPLICATE_CLOSE_SOURCE,
+        )
+    };
+    if ok.is_err() {
+        return Err(last_win32_error());
+    }
+    Ok(())
 }

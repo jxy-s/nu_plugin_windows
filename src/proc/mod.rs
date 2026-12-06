@@ -9,13 +9,27 @@ use nu_protocol::{
 };
 
 use crate::WindowsPlugin;
-use crate::complete::{positional_prefix, suggestion};
+use crate::complete::{positional_prefix, static_suggestions, suggestion};
 use crate::win_util::win32_code_error;
 
 use win32::{
-    get_token_detail, inspect_process_basic, list_handles, list_modules, list_process_ids_fast,
-    list_processes,
+    HandleQueryOptions, close_remote_handle, get_token_detail, inspect_process_basic, list_handles,
+    list_modules, list_process_ids_fast, list_processes,
 };
+
+const HANDLE_TYPES: &[(&str, &str)] = &[
+    ("File", "Files, directories, pipes, devices"),
+    ("Key", "Registry keys"),
+    ("Mutant", "Mutexes"),
+    ("Section", "Memory-mapped sections"),
+    ("Event", "Event synchronization objects"),
+    ("Semaphore", "Semaphore objects"),
+    ("Directory", "Object Manager directories"),
+    ("Process", "Process handles"),
+    ("Thread", "Thread handles"),
+    ("Token", "Access tokens"),
+    ("ALPC Port", "ALPC IPC ports"),
+];
 
 fn complete_pid(call: &DynamicCompletionCall) -> Option<Vec<DynamicSuggestion>> {
     let prefix = positional_prefix(call, 0);
@@ -38,6 +52,7 @@ pub fn commands() -> Vec<Box<dyn PluginCommand<Plugin = WindowsPlugin>>> {
         Box::new(ProcTokens),
         Box::new(ProcModules),
         Box::new(ProcHandles),
+        Box::new(ProcCloseHandle),
         Box::new(ProcEnrich),
     ]
 }
@@ -335,12 +350,29 @@ impl SimplePluginCommand for ProcHandles {
     }
 
     fn description(&self) -> &str {
-        "List open kernel handles for a process."
+        "List or search open kernel handles for a process or across the entire system."
     }
 
     fn signature(&self) -> Signature {
         Signature::build(SimplePluginCommand::name(self))
-            .required("pid", SyntaxShape::Int, "Process ID.")
+            .optional("pid", SyntaxShape::Int, "Process ID (omit to search across all processes).")
+            .named(
+                "filter",
+                SyntaxShape::String,
+                "Case-insensitive substring match on handle name (e.g. a filename or mutex; enables file path resolution).",
+                Some('f'),
+            )
+            .named(
+                "type",
+                SyntaxShape::String,
+                "Filter by object type (e.g. File, Key, Mutant, Section).",
+                Some('t'),
+            )
+            .switch(
+                "files",
+                "Resolve disk file paths for File handles (auto-enabled by --filter or --type File).",
+                None,
+            )
             .input_output_type(Type::Nothing, Type::table())
             .category(Category::System)
     }
@@ -353,18 +385,39 @@ impl SimplePluginCommand for ProcHandles {
         _input: &Value,
     ) -> Result<Value, LabeledError> {
         let span = call.head;
-        let pid = parse_pid_arg(call, span)?;
-        let pid_span = call.nth(0).map(|v| v.span()).unwrap_or(span);
+        let pid: Option<u32> = match call.opt::<i64>(0)? {
+            Some(raw) => {
+                let arg_span = call.nth(0).map(|v| v.span()).unwrap_or(span);
+                let p = u32::try_from(raw).map_err(|_| {
+                    LabeledError::new("PID must be a non-negative 32-bit integer")
+                        .with_label("invalid pid", arg_span)
+                })?;
+                Some(p)
+            }
+            None => None,
+        };
 
-        let handles = list_handles(pid).map_err(|c| {
-            win32_code_error(c, format!("failed to enumerate handles for PID {pid}"), pid_span)
-        })?;
+        let name_filter: Option<String> = call.get_flag("filter")?;
+        let type_filter: Option<String> = call.get_flag("type")?;
+        let resolve_files = call.has_flag("files")?;
+
+        let opts = HandleQueryOptions {
+            pid,
+            type_filter,
+            name_filter,
+            resolve_files,
+        };
+
+        let handles = list_handles(&opts)
+            .map_err(|c| win32_code_error(c, "failed to enumerate handles", span))?;
 
         let rows: Vec<Value> = handles
             .into_iter()
             .map(|h| {
                 Value::record(
                     record! {
+                        "pid" => Value::int(h.pid as i64, span),
+                        "process" => Value::string(h.process, span),
                         "handle" => Value::string(format!("{:#X}", h.handle), span),
                         "type" => Value::string(h.obj_type, span),
                         "access" => Value::string(format!("{:#010X}", h.access), span),
@@ -377,6 +430,162 @@ impl SimplePluginCommand for ProcHandles {
             .collect();
 
         Ok(Value::list(rows, span))
+    }
+
+    fn get_dynamic_completion(
+        &self,
+        _plugin: &WindowsPlugin,
+        _engine: &EngineInterface,
+        call: DynamicCompletionCall,
+        arg_type: ArgType,
+        _experimental: ExperimentalMarker,
+    ) -> Option<Vec<DynamicSuggestion>> {
+        match arg_type {
+            ArgType::Positional(0) => complete_pid(&call),
+            ArgType::Flag(f) if f == "type" => static_suggestions(HANDLE_TYPES),
+            _ => None,
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// proc close-handle
+// ---------------------------------------------------------------------------
+
+struct ProcCloseHandle;
+
+fn parse_handle_value(val: &Value) -> Result<u64, LabeledError> {
+    let span = val.span();
+    match val {
+        Value::Int { val: n, .. } if *n >= 0 => Ok(*n as u64),
+        Value::String { val: s, .. } => {
+            let trimmed = s.trim();
+            if let Some(hex) = trimmed.strip_prefix("0x").or_else(|| trimmed.strip_prefix("0X")) {
+                u64::from_str_radix(hex, 16)
+                    .map_err(|_| LabeledError::new(format!("invalid hex handle '{s}'")).with_label("invalid handle", span))
+            } else {
+                trimmed
+                    .parse::<u64>()
+                    .map_err(|_| LabeledError::new(format!("invalid handle '{s}'")).with_label("invalid handle", span))
+            }
+        }
+        other => Err(LabeledError::new(format!(
+            "expected handle as int or hex string (e.g. '0x1A4'), got {}",
+            other.get_type()
+        ))
+        .with_label("invalid handle", span)),
+    }
+}
+
+impl SimplePluginCommand for ProcCloseHandle {
+    type Plugin = WindowsPlugin;
+
+    fn name(&self) -> &str {
+        "proc close-handle"
+    }
+
+    fn description(&self) -> &str {
+        "Force-close a kernel handle in a target process (pass <pid> <handle> or pipe from `proc handles`)."
+    }
+
+    fn signature(&self) -> Signature {
+        Signature::build(SimplePluginCommand::name(self))
+            .optional("pid", SyntaxShape::Int, "Target process ID.")
+            .optional(
+                "handle",
+                SyntaxShape::OneOf(vec![SyntaxShape::Int, SyntaxShape::String]),
+                "Handle value (int or hex string like '0x1A4').",
+            )
+            .input_output_types(vec![
+                (Type::Nothing, Type::record()),
+                (Type::record(), Type::record()),
+                (Type::table(), Type::table()),
+            ])
+            .category(Category::System)
+    }
+
+    fn run(
+        &self,
+        _plugin: &WindowsPlugin,
+        _engine: &EngineInterface,
+        call: &EvaluatedCall,
+        input: &Value,
+    ) -> Result<Value, LabeledError> {
+        let span = call.head;
+
+        if call.nth(0).is_some() {
+            let pid = parse_pid_arg(call, span)?;
+            let handle_arg = call.nth(1).ok_or_else(|| {
+                LabeledError::new("missing handle argument")
+                    .with_label("provide a handle value (e.g. 0x1A4)", span)
+            })?;
+            let handle_val = parse_handle_value(&handle_arg)?;
+            close_remote_handle(pid, handle_val).map_err(|c| {
+                win32_code_error(
+                    c,
+                    format!("failed to close handle {handle_val:#X} in PID {pid}"),
+                    span,
+                )
+            })?;
+            return Ok(Value::record(
+                record! {
+                    "pid" => Value::int(pid as i64, span),
+                    "handle" => Value::string(format!("{handle_val:#X}"), span),
+                    "closed" => Value::bool(true, span),
+                },
+                span,
+            ));
+        }
+
+        let close_row = |rec_val: &Value| -> Result<Value, LabeledError> {
+            let rec = rec_val.as_record().map_err(|_| {
+                LabeledError::new("expected record with `pid` and `handle` columns")
+                    .with_label("not a record", rec_val.span())
+            })?;
+            let pid_val = rec.get("pid").ok_or_else(|| {
+                LabeledError::new("missing `pid` column").with_label("expected `pid`", rec_val.span())
+            })?;
+            let pid = u32::try_from(pid_val.as_int().map_err(|_| {
+                LabeledError::new("`pid` must be an integer")
+                    .with_label("invalid pid", pid_val.span())
+            })?)
+            .map_err(|_| {
+                LabeledError::new("`pid` out of range").with_label("invalid pid", pid_val.span())
+            })?;
+            let h_val = rec.get("handle").ok_or_else(|| {
+                LabeledError::new("missing `handle` column")
+                    .with_label("expected `handle`", rec_val.span())
+            })?;
+            let handle_num = parse_handle_value(h_val)?;
+            close_remote_handle(pid, handle_num).map_err(|c| {
+                win32_code_error(
+                    c,
+                    format!("failed to close handle {handle_num:#X} in PID {pid}"),
+                    rec_val.span(),
+                )
+            })?;
+            Ok(Value::record(
+                record! {
+                    "pid" => Value::int(pid as i64, span),
+                    "handle" => Value::string(format!("{handle_num:#X}"), span),
+                    "closed" => Value::bool(true, span),
+                },
+                span,
+            ))
+        };
+
+        match input {
+            Value::List { vals, .. } => {
+                let mut results = Vec::with_capacity(vals.len());
+                for item in vals {
+                    results.push(close_row(item)?);
+                }
+                Ok(Value::list(results, span))
+            }
+            Value::Record { .. } => close_row(input),
+            _ => Err(LabeledError::new("missing pid/handle arguments or piped `proc handles` rows")
+                .with_label("pass `<pid> <handle>` or pipe from `proc handles`", span)),
+        }
     }
 
     fn get_dynamic_completion(

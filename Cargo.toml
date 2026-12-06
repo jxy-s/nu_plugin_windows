@@ -51,6 +51,7 @@ etw = [
 proc = [
     "windows/Win32_Security",
     "windows/Win32_Security_Authorization",
+    "windows/Win32_Storage_FileSystem",
     "windows/Win32_System_Diagnostics_ToolHelp",
     "windows/Win32_System_LibraryLoader",
     "windows/Win32_System_Threading",
