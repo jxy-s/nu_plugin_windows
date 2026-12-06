@@ -4,6 +4,8 @@ mod acl;
 mod cert;
 #[cfg(feature = "clip")]
 mod clip;
+#[cfg(feature = "etw")]
+mod etw;
 #[cfg(feature = "evtx")]
 mod evtx;
 #[cfg(feature = "pe")]
@@ -37,6 +39,8 @@ impl Plugin for WindowsPlugin {
         cmds.extend(cert::commands());
         #[cfg(feature = "clip")]
         cmds.extend(clip::commands());
+        #[cfg(feature = "etw")]
+        cmds.extend(etw::commands());
         #[cfg(feature = "evtx")]
         cmds.extend(evtx::commands());
         #[cfg(feature = "pe")]
