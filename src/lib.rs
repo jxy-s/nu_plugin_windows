@@ -2,6 +2,8 @@
 mod reg;
 #[cfg(feature = "svc")]
 mod svc;
+#[cfg(feature = "winerr")]
+mod winerr;
 pub mod win_util;
 
 use nu_plugin::{EngineInterface, EvaluatedCall, Plugin, PluginCommand, SimplePluginCommand};
@@ -21,6 +23,8 @@ impl Plugin for WindowsPlugin {
         cmds.extend(reg::commands());
         #[cfg(feature = "svc")]
         cmds.extend(svc::commands());
+        #[cfg(feature = "winerr")]
+        cmds.extend(winerr::commands());
         cmds
     }
 }
