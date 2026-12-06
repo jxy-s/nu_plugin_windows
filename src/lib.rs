@@ -40,28 +40,126 @@ impl Plugin for WindowsPlugin {
         #[allow(unused_mut)]
         let mut cmds: Vec<Box<dyn PluginCommand<Plugin = Self>>> = vec![Box::new(WinInfo)];
         #[cfg(feature = "acl")]
-        cmds.extend(acl::commands());
+        {
+            cmds.push(Box::new(NamespaceCommand::new(
+                "acl",
+                "Inspect Windows security descriptors, SDDL, and NTFS Alternate Data Streams.",
+            )));
+            cmds.extend(acl::commands());
+        }
         #[cfg(feature = "cert")]
-        cmds.extend(cert::commands());
+        {
+            cmds.push(Box::new(NamespaceCommand::new(
+                "cert",
+                "Inspect Windows certificate stores.",
+            )));
+            cmds.extend(cert::commands());
+        }
         #[cfg(feature = "clip")]
         cmds.extend(clip::commands());
         #[cfg(feature = "etw")]
-        cmds.extend(etw::commands());
+        {
+            cmds.push(Box::new(NamespaceCommand::new(
+                "etw",
+                "Enumerate ETW providers/sessions and stream live ETW events.",
+            )));
+            cmds.extend(etw::commands());
+        }
         #[cfg(feature = "evtx")]
-        cmds.extend(evtx::commands());
+        {
+            cmds.push(Box::new(NamespaceCommand::new(
+                "evtx",
+                "Query and tail Windows Event Logs and .evtx files.",
+            )));
+            cmds.extend(evtx::commands());
+        }
         #[cfg(feature = "pe")]
-        cmds.extend(pe::commands());
+        {
+            cmds.push(Box::new(NamespaceCommand::new(
+                "pe",
+                "Inspect PE32/PE32+ binaries and verify Authenticode signatures.",
+            )));
+            cmds.extend(pe::commands());
+        }
         #[cfg(feature = "proc")]
-        cmds.extend(proc::commands());
+        {
+            cmds.push(Box::new(NamespaceCommand::new(
+                "proc",
+                "Inspect Windows processes, access tokens, loaded modules, and kernel handles.",
+            )));
+            cmds.extend(proc::commands());
+        }
         #[cfg(feature = "reg")]
-        cmds.extend(reg::commands());
+        {
+            cmds.push(Box::new(NamespaceCommand::new(
+                "reg",
+                "Read, write, search, and browse the Windows Registry.",
+            )));
+            cmds.extend(reg::commands());
+        }
         #[cfg(feature = "svc")]
-        cmds.extend(svc::commands());
+        {
+            cmds.push(Box::new(NamespaceCommand::new(
+                "svc",
+                "Inspect and control Windows services and drivers.",
+            )));
+            cmds.extend(svc::commands());
+        }
         #[cfg(feature = "winerr")]
         cmds.extend(winerr::commands());
         #[cfg(feature = "wmi")]
-        cmds.extend(wmi::commands());
+        {
+            cmds.push(Box::new(NamespaceCommand::new(
+                "wmi",
+                "Query WMI/CIM classes and namespaces.",
+            )));
+            cmds.extend(wmi::commands());
+        }
         cmds
+    }
+}
+
+/// Top-level parent command for a subsystem namespace; displays Nushell help listing its subcommands.
+struct NamespaceCommand {
+    name: &'static str,
+    description: &'static str,
+}
+
+impl NamespaceCommand {
+    const fn new(name: &'static str, description: &'static str) -> Self {
+        Self { name, description }
+    }
+}
+
+impl SimplePluginCommand for NamespaceCommand {
+    type Plugin = WindowsPlugin;
+
+    fn name(&self) -> &str {
+        self.name
+    }
+
+    fn description(&self) -> &str {
+        self.description
+    }
+
+    fn signature(&self) -> Signature {
+        Signature::build(SimplePluginCommand::name(self))
+            .input_output_type(Type::Nothing, Type::String)
+            .category(Category::System)
+    }
+
+    fn run(
+        &self,
+        _plugin: &WindowsPlugin,
+        engine: &EngineInterface,
+        call: &EvaluatedCall,
+        _input: &Value,
+    ) -> Result<Value, LabeledError> {
+        let help = engine.get_help().map_err(|e| {
+            LabeledError::new(format!("failed to get help: {e}"))
+                .with_label("help lookup failed", call.head)
+        })?;
+        Ok(Value::string(help, call.head))
     }
 }
 
