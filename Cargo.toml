@@ -6,8 +6,9 @@ description = "Windows-native commands and formatters for Nushell"
 license = "MIT"
 
 [features]
-default = ["reg"]
+default = ["reg", "svc"]
 reg = ["windows/Win32_System_Registry"]
+svc = ["windows/Win32_System_Services"]
 
 [dependencies]
 chrono = { version = "0.4", default-features = false, features = ["std"] }

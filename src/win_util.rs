@@ -1,10 +1,21 @@
 use chrono::{DateTime, FixedOffset, Utc};
 use nu_protocol::{LabeledError, Span, Value};
-use windows::Win32::Foundation::{FILETIME, WIN32_ERROR};
+use windows::Win32::Foundation::{FILETIME, GetLastError, WIN32_ERROR};
 
 /// Seconds between Windows FILETIME epoch (1601-01-01) and Unix epoch (1970-01-01).
 const FILETIME_UNIX_EPOCH_DIFF_SECS: i64 = 11_644_473_600;
 const TICKS_PER_SEC: i64 = 10_000_000;
+
+/// Read `GetLastError()` as a `WIN32_ERROR`.
+pub fn last_win32_error() -> WIN32_ERROR {
+    unsafe { GetLastError() }
+}
+
+/// Build a `LabeledError` from a `windows::core::Error` with context and span.
+pub fn win32_error(err: &windows::core::Error, context: impl Into<String>, span: Span) -> LabeledError {
+    let msg = format!("{} (HRESULT {:#010x}: {})", context.into(), err.code().0, err.message());
+    LabeledError::new(msg).with_label("Windows API call failed", span)
+}
 
 /// Build a `LabeledError` from a `WIN32_ERROR` with a message and span.
 pub fn win32_code_error(code: WIN32_ERROR, context: impl Into<String>, span: Span) -> LabeledError {

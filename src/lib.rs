@@ -1,5 +1,7 @@
 #[cfg(feature = "reg")]
 mod reg;
+#[cfg(feature = "svc")]
+mod svc;
 pub mod win_util;
 
 use nu_plugin::{EngineInterface, EvaluatedCall, Plugin, PluginCommand, SimplePluginCommand};
@@ -17,6 +19,8 @@ impl Plugin for WindowsPlugin {
         let mut cmds: Vec<Box<dyn PluginCommand<Plugin = Self>>> = vec![Box::new(WinInfo)];
         #[cfg(feature = "reg")]
         cmds.extend(reg::commands());
+        #[cfg(feature = "svc")]
+        cmds.extend(svc::commands());
         cmds
     }
 }
