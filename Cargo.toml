@@ -6,7 +6,7 @@ description = "Windows-native commands and formatters for Nushell"
 license = "MIT"
 
 [features]
-default = ["reg", "svc", "winerr", "evtx", "pe", "wmi", "acl"]
+default = ["reg", "svc", "winerr", "evtx", "pe", "wmi", "acl", "clip"]
 reg = ["windows/Win32_System_Registry"]
 svc = ["windows/Win32_System_Services"]
 winerr = [
@@ -36,6 +36,12 @@ acl = [
     "windows/Win32_Security",
     "windows/Win32_Security_Authorization",
     "windows/Win32_Storage_FileSystem",
+]
+clip = [
+    "windows/Win32_System_DataExchange",
+    "windows/Win32_System_Memory",
+    "windows/Win32_System_Ole",
+    "windows/Win32_UI_Shell",
 ]
 
 [dependencies]

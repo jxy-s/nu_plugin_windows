@@ -1,5 +1,7 @@
 #[cfg(feature = "acl")]
 mod acl;
+#[cfg(feature = "clip")]
+mod clip;
 #[cfg(feature = "evtx")]
 mod evtx;
 #[cfg(feature = "pe")]
@@ -29,6 +31,8 @@ impl Plugin for WindowsPlugin {
         let mut cmds: Vec<Box<dyn PluginCommand<Plugin = Self>>> = vec![Box::new(WinInfo)];
         #[cfg(feature = "acl")]
         cmds.extend(acl::commands());
+        #[cfg(feature = "clip")]
+        cmds.extend(clip::commands());
         #[cfg(feature = "evtx")]
         cmds.extend(evtx::commands());
         #[cfg(feature = "pe")]
