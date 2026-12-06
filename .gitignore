@@ -1,0 +1,9 @@
+/target
+
+# Agentic / local assistant configs
+.agents/
+.agent/
+.claude/
+AGENTS.md
+CLAUDE.md
+GEMINI.md

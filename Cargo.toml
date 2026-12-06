@@ -1,0 +1,19 @@
+[package]
+name = "nu_plugin_windows"
+version = "0.1.0"
+edition = "2024"
+description = "Windows-native commands and formatters for Nushell"
+license = "MIT"
+
+[features]
+default = ["reg"]
+reg = ["windows/Win32_System_Registry"]
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+nu-plugin = "0.117.0"
+nu-protocol = "0.117.0"
+windows = { version = "0.62", features = ["Win32_Foundation"] }
+
+[dev-dependencies]
+nu-plugin-test-support = "0.117.0"

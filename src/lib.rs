@@ -1,0 +1,65 @@
+#[cfg(feature = "reg")]
+mod reg;
+pub mod win_util;
+
+use nu_plugin::{EngineInterface, EvaluatedCall, Plugin, PluginCommand, SimplePluginCommand};
+use nu_protocol::{Category, LabeledError, Signature, Type, Value, record};
+
+pub struct WindowsPlugin;
+
+impl Plugin for WindowsPlugin {
+    fn version(&self) -> String {
+        env!("CARGO_PKG_VERSION").into()
+    }
+
+    fn commands(&self) -> Vec<Box<dyn PluginCommand<Plugin = Self>>> {
+        #[allow(unused_mut)]
+        let mut cmds: Vec<Box<dyn PluginCommand<Plugin = Self>>> = vec![Box::new(WinInfo)];
+        #[cfg(feature = "reg")]
+        cmds.extend(reg::commands());
+        cmds
+    }
+}
+
+struct WinInfo;
+
+impl SimplePluginCommand for WinInfo {
+    type Plugin = WindowsPlugin;
+
+    fn name(&self) -> &str {
+        "win"
+    }
+
+    fn description(&self) -> &str {
+        "Show nu_plugin_windows status and available subsystems."
+    }
+
+    fn signature(&self) -> Signature {
+        Signature::build(SimplePluginCommand::name(self))
+            .input_output_type(Type::Nothing, Type::record())
+            .category(Category::System)
+    }
+
+    fn run(
+        &self,
+        plugin: &WindowsPlugin,
+        _engine: &EngineInterface,
+        call: &EvaluatedCall,
+        _input: &Value,
+    ) -> Result<Value, LabeledError> {
+        let span = call.head;
+        let commands: Vec<Value> = plugin
+            .commands()
+            .into_iter()
+            .map(|c| Value::string(c.name(), span))
+            .collect();
+
+        Ok(Value::record(
+            record! {
+                "version" => Value::string(plugin.version(), span),
+                "commands" => Value::list(commands, span),
+            },
+            span,
+        ))
+    }
+}
