@@ -1,12 +1,34 @@
 mod win32;
 
-use nu_plugin::{EngineInterface, EvaluatedCall, PluginCommand, SimplePluginCommand};
-use nu_protocol::{Category, LabeledError, Signature, SyntaxShape, Type, Value};
+use nu_plugin::{
+    DynamicCompletionCall, EngineInterface, EvaluatedCall, PluginCommand, SimplePluginCommand,
+};
+use nu_protocol::engine::{ArgType, ExperimentalMarker};
+use nu_protocol::{Category, DynamicSuggestion, LabeledError, Signature, SyntaxShape, Type, Value};
 
 use crate::WindowsPlugin;
+use crate::complete::{flag_value, quote_if_needed, static_suggestions, suggestion};
 use crate::win_util::win32_code_error;
 
 use win32::{StoreLocation, list_certs, list_system_stores};
+
+const CERT_LOCATIONS: &[(&str, &str)] = &[
+    ("current_user", "Current user certificate stores (cu)"),
+    ("local_machine", "Local machine certificate stores (lm)"),
+];
+
+fn complete_store_name(call: &DynamicCompletionCall) -> Option<Vec<DynamicSuggestion>> {
+    let loc = flag_value(call, "location", Some("l"))
+        .and_then(|s| StoreLocation::parse(&s).ok())
+        .unwrap_or(StoreLocation::CurrentUser);
+    let stores = list_system_stores(loc).ok()?;
+    Some(
+        stores
+            .into_iter()
+            .map(|s| suggestion(quote_if_needed(&s), None, true))
+            .collect(),
+    )
+}
 
 pub fn commands() -> Vec<Box<dyn PluginCommand<Plugin = WindowsPlugin>>> {
     vec![Box::new(CertLs), Box::new(CertGet), Box::new(CertStores)]
@@ -74,6 +96,21 @@ impl SimplePluginCommand for CertLs {
 
         let rows: Vec<Value> = certs.iter().map(|c| c.summary_to_value(span)).collect();
         Ok(Value::list(rows, span))
+    }
+
+    fn get_dynamic_completion(
+        &self,
+        _plugin: &WindowsPlugin,
+        _engine: &EngineInterface,
+        call: DynamicCompletionCall,
+        arg_type: ArgType,
+        _experimental: ExperimentalMarker,
+    ) -> Option<Vec<DynamicSuggestion>> {
+        match arg_type {
+            ArgType::Positional(0) => complete_store_name(&call),
+            ArgType::Flag(f) if f == "location" => static_suggestions(CERT_LOCATIONS),
+            _ => None,
+        }
     }
 }
 
@@ -154,6 +191,21 @@ impl SimplePluginCommand for CertGet {
             .with_label("provide a longer thumbprint prefix", tp_span)),
         }
     }
+
+    fn get_dynamic_completion(
+        &self,
+        _plugin: &WindowsPlugin,
+        _engine: &EngineInterface,
+        call: DynamicCompletionCall,
+        arg_type: ArgType,
+        _experimental: ExperimentalMarker,
+    ) -> Option<Vec<DynamicSuggestion>> {
+        match arg_type {
+            ArgType::Flag(f) if f == "store" => complete_store_name(&call),
+            ArgType::Flag(f) if f == "location" => static_suggestions(CERT_LOCATIONS),
+            _ => None,
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -198,6 +250,20 @@ impl SimplePluginCommand for CertStores {
             .map_err(|code| win32_code_error(code, "failed to enumerate certificate stores", span))?;
         let vals = stores.into_iter().map(|s| Value::string(s, span)).collect();
         Ok(Value::list(vals, span))
+    }
+
+    fn get_dynamic_completion(
+        &self,
+        _plugin: &WindowsPlugin,
+        _engine: &EngineInterface,
+        _call: DynamicCompletionCall,
+        arg_type: ArgType,
+        _experimental: ExperimentalMarker,
+    ) -> Option<Vec<DynamicSuggestion>> {
+        match arg_type {
+            ArgType::Flag(f) if f == "location" => static_suggestions(CERT_LOCATIONS),
+            _ => None,
+        }
     }
 }
 

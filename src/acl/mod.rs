@@ -2,13 +2,25 @@ mod win32;
 
 use std::path::{Path, PathBuf};
 
-use nu_plugin::{EngineInterface, EvaluatedCall, PluginCommand, SimplePluginCommand};
-use nu_protocol::{Category, LabeledError, Signature, Span, SyntaxShape, Type, Value, record};
+use nu_plugin::{
+    DynamicCompletionCall, EngineInterface, EvaluatedCall, PluginCommand, SimplePluginCommand,
+};
+use nu_protocol::engine::{ArgType, ExperimentalMarker};
+use nu_protocol::{
+    Category, DynamicSuggestion, LabeledError, Signature, Span, SyntaxShape, Type, Value, record,
+};
 
 use crate::WindowsPlugin;
+use crate::complete::{flag_value, positional_prefix, static_suggestions};
 use crate::win_util::win32_code_error;
 
 use win32::{ObjectKind, get_acl, list_ads};
+
+const ACL_TYPES: &[(&str, &str)] = &[
+    ("file", "NTFS file or directory (default)"),
+    ("reg", "Windows Registry key"),
+    ("service", "Windows Service"),
+];
 
 pub fn commands() -> Vec<Box<dyn PluginCommand<Plugin = WindowsPlugin>>> {
     vec![Box::new(AclGet), Box::new(AclAds), Box::new(AclEnrich)]
@@ -96,6 +108,51 @@ impl SimplePluginCommand for AclGet {
         })?;
 
         Ok(info.to_nu_value(span))
+    }
+
+    fn get_dynamic_completion(
+        &self,
+        _plugin: &WindowsPlugin,
+        _engine: &EngineInterface,
+        call: DynamicCompletionCall,
+        arg_type: ArgType,
+        _experimental: ExperimentalMarker,
+    ) -> Option<Vec<DynamicSuggestion>> {
+        match arg_type {
+            ArgType::Flag(f) if f == "type" => static_suggestions(ACL_TYPES),
+            ArgType::Positional(0) => {
+                let kind = flag_value(&call, "type", Some("t"))
+                    .and_then(|s| ObjectKind::parse(&s).ok())
+                    .unwrap_or(ObjectKind::File);
+                match kind {
+                    ObjectKind::File => None,
+                    ObjectKind::Service => {
+                        #[cfg(feature = "svc")]
+                        {
+                            crate::svc::complete_service_name(&positional_prefix(&call, 0))
+                        }
+                        #[cfg(not(feature = "svc"))]
+                        {
+                            None
+                        }
+                    }
+                    ObjectKind::Registry => {
+                        #[cfg(feature = "reg")]
+                        {
+                            crate::reg::complete_reg_path(
+                                &positional_prefix(&call, 0),
+                                Default::default(),
+                            )
+                        }
+                        #[cfg(not(feature = "reg"))]
+                        {
+                            None
+                        }
+                    }
+                }
+            }
+            _ => None,
+        }
     }
 }
 

@@ -1,16 +1,64 @@
 mod win32;
 
-use nu_plugin::{EngineInterface, EvaluatedCall, PluginCommand, SimplePluginCommand};
+use std::sync::OnceLock;
+
+use nu_plugin::{
+    DynamicCompletionCall, EngineInterface, EvaluatedCall, PluginCommand, SimplePluginCommand,
+};
+use nu_protocol::engine::{ArgType, ExperimentalMarker};
 use nu_protocol::{
-    Category, LabeledError, ListStream, PipelineData, Signature, SyntaxShape, Type, Value, record,
+    Category, DynamicSuggestion, LabeledError, ListStream, PipelineData, Signature, SyntaxShape,
+    Type, Value, record,
 };
 
 use crate::WindowsPlugin;
+use crate::complete::{positional_prefix, quote_if_needed, static_suggestions, suggestion};
 use crate::win_util::win32_code_error;
 
 use win32::{
     EtwTraceIter, TraceOptions, list_providers, list_sessions, parse_level, resolve_provider,
 };
+
+const ETW_LEVELS: &[(&str, &str)] = &[
+    ("critical", "Level 1 (Critical)"),
+    ("error", "Level 2 (Error)"),
+    ("warning", "Level 3 (Warning)"),
+    ("info", "Level 4 (Information)"),
+    ("verbose", "Level 5 (Verbose / All)"),
+];
+
+fn cached_providers() -> &'static [(String, String)] {
+    static CACHE: OnceLock<Vec<(String, String)>> = OnceLock::new();
+    CACHE.get_or_init(|| {
+        list_providers()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|p| (p.name, p.guid_str))
+            .collect()
+    })
+}
+
+fn complete_provider(call: &DynamicCompletionCall) -> Option<Vec<DynamicSuggestion>> {
+    let prefix = positional_prefix(call, 0).to_lowercase();
+    let providers = cached_providers();
+    let mut matches: Vec<DynamicSuggestion> = providers
+        .iter()
+        .filter(|(name, _)| name.to_lowercase().starts_with(&prefix))
+        .take(100)
+        .map(|(name, guid)| suggestion(quote_if_needed(name), Some(guid.clone()), true))
+        .collect();
+    if matches.is_empty() && !prefix.is_empty() {
+        matches = providers
+            .iter()
+            .filter(|(name, guid)| {
+                name.to_lowercase().contains(&prefix) || guid.to_lowercase().contains(&prefix)
+            })
+            .take(100)
+            .map(|(name, guid)| suggestion(quote_if_needed(name), Some(guid.clone()), true))
+            .collect();
+    }
+    Some(matches)
+}
 
 pub fn commands() -> Vec<Box<dyn PluginCommand<Plugin = WindowsPlugin>>> {
     vec![
@@ -261,6 +309,21 @@ impl PluginCommand for EtwTrace {
             ListStream::new(iter, span, signals),
             None,
         ))
+    }
+
+    fn get_dynamic_completion(
+        &self,
+        _plugin: &WindowsPlugin,
+        _engine: &EngineInterface,
+        call: DynamicCompletionCall,
+        arg_type: ArgType,
+        _experimental: ExperimentalMarker,
+    ) -> Option<Vec<DynamicSuggestion>> {
+        match arg_type {
+            ArgType::Positional(0) => complete_provider(&call),
+            ArgType::Flag(f) if f == "level" => static_suggestions(ETW_LEVELS),
+            _ => None,
+        }
     }
 }
 

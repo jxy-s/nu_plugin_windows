@@ -350,6 +350,31 @@ pub fn list_processes() -> Result<Vec<ProcessSummary>, WIN32_ERROR> {
     Ok(out)
 }
 
+/// Fast PID + process name snapshot without opening per-process handles (for tab completion).
+pub fn list_process_ids_fast() -> Result<Vec<(u32, String)>, WIN32_ERROR> {
+    let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }
+        .map_err(|_| last_win32_error())?;
+    let snap_guard = WinHandle(snap);
+
+    let mut entry = PROCESSENTRY32W {
+        dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+        ..Default::default()
+    };
+
+    if unsafe { Process32FirstW(snap_guard.0, &mut entry) }.is_err() {
+        return Err(last_win32_error());
+    }
+
+    let mut out = Vec::new();
+    loop {
+        out.push((entry.th32ProcessID, from_wide_slice(&entry.szExeFile)));
+        if unsafe { Process32NextW(snap_guard.0, &mut entry) }.is_err() {
+            break;
+        }
+    }
+    Ok(out)
+}
+
 pub fn get_token_detail(pid: u32) -> Result<TokenDetail, WIN32_ERROR> {
     let proc_raw = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }
         .map_err(|_| last_win32_error())?;

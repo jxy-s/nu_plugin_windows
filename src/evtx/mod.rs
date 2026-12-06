@@ -1,16 +1,56 @@
 mod win32;
 mod xml;
 
-use nu_plugin::{EngineInterface, EvaluatedCall, PluginCommand, SimplePluginCommand};
+use std::sync::OnceLock;
+
+use nu_plugin::{
+    DynamicCompletionCall, EngineInterface, EvaluatedCall, PluginCommand, SimplePluginCommand,
+};
+use nu_protocol::engine::{ArgType, ExperimentalMarker};
 use nu_protocol::{
-    Category, LabeledError, ListStream, PipelineData, Signature, Span, SyntaxShape, Type, Value,
+    Category, DynamicSuggestion, LabeledError, ListStream, PipelineData, Signature, Span,
+    SyntaxShape, Type, Value,
 };
 
 use crate::WindowsPlugin;
+use crate::complete::{positional_prefix, quote_if_needed, static_suggestions, suggestion};
 use crate::win_util::win32_error;
 
 use win32::{EvtQueryIter, EvtTailIter, QueryOptions, TempEvtxFile, list_channels};
 use xml::parse_level_str;
+
+const EVTX_LEVELS: &[(&str, &str)] = &[
+    ("critical", "Level 1 (Critical)"),
+    ("error", "Level 2 (Error)"),
+    ("warning", "Level 3 (Warning)"),
+    ("info", "Level 4 (Information)"),
+    ("verbose", "Level 5 (Verbose)"),
+];
+
+fn cached_channels() -> &'static [String] {
+    static CACHE: OnceLock<Vec<String>> = OnceLock::new();
+    CACHE.get_or_init(|| list_channels().unwrap_or_default())
+}
+
+fn complete_channel(call: &DynamicCompletionCall) -> Option<Vec<DynamicSuggestion>> {
+    let prefix = positional_prefix(call, 0).to_lowercase();
+    let channels = cached_channels();
+    let mut matches: Vec<DynamicSuggestion> = channels
+        .iter()
+        .filter(|ch| ch.to_lowercase().starts_with(&prefix))
+        .take(100)
+        .map(|ch| suggestion(quote_if_needed(ch), None, true))
+        .collect();
+    if matches.is_empty() && !prefix.is_empty() {
+        matches = channels
+            .iter()
+            .filter(|ch| ch.to_lowercase().contains(&prefix))
+            .take(100)
+            .map(|ch| suggestion(quote_if_needed(ch), None, true))
+            .collect();
+    }
+    Some(matches)
+}
 
 pub fn commands() -> Vec<Box<dyn PluginCommand<Plugin = WindowsPlugin>>> {
     vec![
@@ -202,6 +242,21 @@ impl PluginCommand for EvtxQuery {
             None,
         ))
     }
+
+    fn get_dynamic_completion(
+        &self,
+        _plugin: &WindowsPlugin,
+        _engine: &EngineInterface,
+        call: DynamicCompletionCall,
+        arg_type: ArgType,
+        _experimental: ExperimentalMarker,
+    ) -> Option<Vec<DynamicSuggestion>> {
+        match arg_type {
+            ArgType::Positional(0) => complete_channel(&call),
+            ArgType::Flag(f) if f == "level" => static_suggestions(EVTX_LEVELS),
+            _ => None,
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -274,6 +329,21 @@ impl PluginCommand for EvtxTail {
             ListStream::new(iter, span, signals),
             None,
         ))
+    }
+
+    fn get_dynamic_completion(
+        &self,
+        _plugin: &WindowsPlugin,
+        _engine: &EngineInterface,
+        call: DynamicCompletionCall,
+        arg_type: ArgType,
+        _experimental: ExperimentalMarker,
+    ) -> Option<Vec<DynamicSuggestion>> {
+        match arg_type {
+            ArgType::Positional(0) => complete_channel(&call),
+            ArgType::Flag(f) if f == "level" => static_suggestions(EVTX_LEVELS),
+            _ => None,
+        }
     }
 }
 

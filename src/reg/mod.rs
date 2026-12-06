@@ -1,13 +1,21 @@
 mod win32;
 
-use nu_plugin::{EngineInterface, EvaluatedCall, PluginCommand, SimplePluginCommand};
+use nu_plugin::{
+    DynamicCompletionCall, EngineInterface, EvaluatedCall, PluginCommand, SimplePluginCommand,
+};
+use nu_protocol::engine::{ArgType, ExperimentalMarker};
 use nu_protocol::{
-    Category, LabeledError, Record, Signature, Span, SyntaxShape, Type, Value, record,
+    Category, DynamicSuggestion, LabeledError, Record, Signature, Span, SyntaxShape, Type, Value,
+    record,
 };
 use windows::Win32::Foundation::ERROR_ACCESS_DENIED;
 use windows::Win32::System::Registry::{KEY_READ, KEY_SET_VALUE};
 
 use crate::WindowsPlugin;
+use crate::complete::{
+    flag_value, positional_prefix, positional_value, quote_if_needed, static_suggestions,
+    suggestion,
+};
 use crate::win_util::{filetime_to_value, win32_code_error};
 
 use win32::{
@@ -53,6 +61,88 @@ fn normalize_value_name(name: &str) -> &str {
 
 fn display_value_name(name: &str) -> &str {
     if name.is_empty() { "(default)" } else { name }
+}
+
+const VIEW_SUGGESTIONS: &[(&str, &str)] = &[
+    ("64", "64-bit registry view"),
+    ("32", "32-bit WOW64 registry view"),
+];
+
+const REG_TYPE_SUGGESTIONS: &[(&str, &str)] = &[
+    ("sz", "REG_SZ (UTF-16 string)"),
+    ("expand_sz", "REG_EXPAND_SZ (expandable string)"),
+    ("dword", "REG_DWORD (32-bit unsigned int)"),
+    ("qword", "REG_QWORD (64-bit unsigned int)"),
+    ("binary", "REG_BINARY (raw bytes)"),
+    ("multi_sz", "REG_MULTI_SZ (list of strings)"),
+    ("none", "REG_NONE (empty)"),
+];
+
+fn view_from_completion(call: &DynamicCompletionCall) -> RegView {
+    flag_value(call, "view", None)
+        .and_then(|s| RegView::parse(&s).ok())
+        .unwrap_or(RegView::Default)
+}
+
+/// Dynamically complete registry hive and subkey paths for `reg` (and `acl get -t reg`).
+pub fn complete_reg_path(prefix: &str, view: RegView) -> Option<Vec<DynamicSuggestion>> {
+    let normalized = prefix.trim().replace('/', "\\");
+    if !normalized.contains('\\') {
+        let lower = normalized.to_lowercase();
+        let items: Vec<DynamicSuggestion> = ROOT_HIVES
+            .iter()
+            .filter(|&&(short, long, _)| {
+                short.to_lowercase().starts_with(&lower) || long.to_lowercase().starts_with(&lower)
+            })
+            .map(|&(short, long, _)| {
+                suggestion(format!("{short}\\"), Some(long.to_string()), false)
+            })
+            .collect();
+        return Some(items);
+    }
+
+    let (parent_raw, child_prefix) = normalized.rsplit_once('\\')?;
+    let parsed = ParsedRegPath::parse(parent_raw).ok()?;
+    let key = RegKey::open(&parsed, KEY_READ, view).ok()?;
+    let subkeys = key.enum_subkeys().ok()?;
+    let child_lower = child_prefix.to_lowercase();
+    let parent_display = parsed.display_path();
+
+    let mut matches: Vec<DynamicSuggestion> = subkeys
+        .into_iter()
+        .filter(|s| s.name.to_lowercase().starts_with(&child_lower))
+        .take(100)
+        .map(|s| {
+            let full = format!("{parent_display}\\{}\\", s.name);
+            suggestion(quote_if_needed(&full), Some("key".into()), false)
+        })
+        .collect();
+
+    matches.sort_by(|a, b| a.value.to_lowercase().cmp(&b.value.to_lowercase()));
+    Some(matches)
+}
+
+fn complete_reg_value_name(call: &DynamicCompletionCall) -> Option<Vec<DynamicSuggestion>> {
+    let path_raw = positional_value(call, 0)?;
+    let parsed = ParsedRegPath::parse(&path_raw).ok()?;
+    let view = view_from_completion(call);
+    let key = RegKey::open(&parsed, KEY_READ, view).ok()?;
+    let values = key.enum_values().ok()?;
+    let prefix = positional_prefix(call, 1).to_lowercase();
+
+    let items: Vec<DynamicSuggestion> = values
+        .into_iter()
+        .filter(|v| {
+            let name = display_value_name(&v.name);
+            name.to_lowercase().starts_with(&prefix)
+        })
+        .take(100)
+        .map(|v| {
+            let name = display_value_name(&v.name);
+            suggestion(quote_if_needed(name), Some(v.kind.as_str()), true)
+        })
+        .collect();
+    Some(items)
 }
 
 // ---------------------------------------------------------------------------
@@ -174,6 +264,24 @@ impl SimplePluginCommand for RegLs {
 
         Ok(Value::list(rows, span))
     }
+
+    fn get_dynamic_completion(
+        &self,
+        _plugin: &WindowsPlugin,
+        _engine: &EngineInterface,
+        call: DynamicCompletionCall,
+        arg_type: ArgType,
+        _experimental: ExperimentalMarker,
+    ) -> Option<Vec<DynamicSuggestion>> {
+        match arg_type {
+            ArgType::Positional(0) => {
+                let prefix = positional_prefix(&call, 0);
+                complete_reg_path(&prefix, view_from_completion(&call))
+            }
+            ArgType::Flag(f) if f == "view" => static_suggestions(VIEW_SUGGESTIONS),
+            _ => None,
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -293,6 +401,25 @@ impl SimplePluginCommand for RegGet {
         }
         Ok(Value::record(rec, span))
     }
+
+    fn get_dynamic_completion(
+        &self,
+        _plugin: &WindowsPlugin,
+        _engine: &EngineInterface,
+        call: DynamicCompletionCall,
+        arg_type: ArgType,
+        _experimental: ExperimentalMarker,
+    ) -> Option<Vec<DynamicSuggestion>> {
+        match arg_type {
+            ArgType::Positional(0) => {
+                let prefix = positional_prefix(&call, 0);
+                complete_reg_path(&prefix, view_from_completion(&call))
+            }
+            ArgType::Positional(1) => complete_reg_value_name(&call),
+            ArgType::Flag(f) if f == "view" => static_suggestions(VIEW_SUGGESTIONS),
+            _ => None,
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -388,6 +515,26 @@ impl SimplePluginCommand for RegSet {
         })?;
 
         Ok(Value::nothing(span))
+    }
+
+    fn get_dynamic_completion(
+        &self,
+        _plugin: &WindowsPlugin,
+        _engine: &EngineInterface,
+        call: DynamicCompletionCall,
+        arg_type: ArgType,
+        _experimental: ExperimentalMarker,
+    ) -> Option<Vec<DynamicSuggestion>> {
+        match arg_type {
+            ArgType::Positional(0) => {
+                let prefix = positional_prefix(&call, 0);
+                complete_reg_path(&prefix, view_from_completion(&call))
+            }
+            ArgType::Positional(1) => complete_reg_value_name(&call),
+            ArgType::Flag(f) if f == "type" => static_suggestions(REG_TYPE_SUGGESTIONS),
+            ArgType::Flag(f) if f == "view" => static_suggestions(VIEW_SUGGESTIONS),
+            _ => None,
+        }
     }
 }
 
@@ -569,6 +716,25 @@ impl SimplePluginCommand for RegRm {
         })?;
         Ok(Value::nothing(span))
     }
+
+    fn get_dynamic_completion(
+        &self,
+        _plugin: &WindowsPlugin,
+        _engine: &EngineInterface,
+        call: DynamicCompletionCall,
+        arg_type: ArgType,
+        _experimental: ExperimentalMarker,
+    ) -> Option<Vec<DynamicSuggestion>> {
+        match arg_type {
+            ArgType::Positional(0) => {
+                let prefix = positional_prefix(&call, 0);
+                complete_reg_path(&prefix, view_from_completion(&call))
+            }
+            ArgType::Positional(1) => complete_reg_value_name(&call),
+            ArgType::Flag(f) if f == "view" => static_suggestions(VIEW_SUGGESTIONS),
+            _ => None,
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -663,6 +829,24 @@ impl SimplePluginCommand for RegFind {
         let mut matches = Vec::new();
         walk_find(&root_key, &parsed, 0, &opts, &mut matches);
         Ok(Value::list(matches, span))
+    }
+
+    fn get_dynamic_completion(
+        &self,
+        _plugin: &WindowsPlugin,
+        _engine: &EngineInterface,
+        call: DynamicCompletionCall,
+        arg_type: ArgType,
+        _experimental: ExperimentalMarker,
+    ) -> Option<Vec<DynamicSuggestion>> {
+        match arg_type {
+            ArgType::Positional(0) => {
+                let prefix = positional_prefix(&call, 0);
+                complete_reg_path(&prefix, view_from_completion(&call))
+            }
+            ArgType::Flag(f) if f == "view" => static_suggestions(VIEW_SUGGESTIONS),
+            _ => None,
+        }
     }
 }
 

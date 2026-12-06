@@ -1,14 +1,71 @@
 mod win32;
 
-use nu_plugin::{EngineInterface, EvaluatedCall, PluginCommand, SimplePluginCommand};
-use nu_protocol::{Category, LabeledError, Signature, SyntaxShape, Type, Value};
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
+
+use nu_plugin::{
+    DynamicCompletionCall, EngineInterface, EvaluatedCall, PluginCommand, SimplePluginCommand,
+};
+use nu_protocol::engine::{ArgType, ExperimentalMarker};
+use nu_protocol::{Category, DynamicSuggestion, LabeledError, Signature, SyntaxShape, Type, Value};
 
 use crate::WindowsPlugin;
+use crate::complete::{flag_value, positional_prefix, static_suggestions, suggestion};
 use crate::win_util::win32_error;
 
 use win32::{exec_wql, list_classes};
 
 const DEFAULT_NAMESPACE: &str = r"root\cimv2";
+
+const WMI_NAMESPACES: &[(&str, &str)] = &[
+    (r"root\cimv2", "Default Win32/CIM classes"),
+    (r"root\StandardCimv2", "MSFT_NetAdapter, firewall, SMB"),
+    (r"root\Microsoft\Windows\TaskScheduler", "MSFT_ScheduledTask"),
+    (r"root\SecurityCenter2", "Antivirus/firewall status"),
+    (r"root\wmi", "Kernel/hardware WMI classes"),
+    (r"root\default", "StdRegProv and system defaults"),
+    (r"root\directory\ldap", "Active Directory LDAP"),
+];
+
+fn cached_wmi_classes(namespace: &str) -> Vec<String> {
+    static CACHE: OnceLock<Mutex<HashMap<String, Vec<String>>>> = OnceLock::new();
+    let map = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let key = namespace.to_ascii_lowercase();
+    if let Ok(guard) = map.lock() {
+        if let Some(cached) = guard.get(&key) {
+            return cached.clone();
+        }
+    }
+    let classes = list_classes(namespace.to_string(), None).unwrap_or_default();
+    if let Ok(mut guard) = map.lock() {
+        guard.insert(key, classes.clone());
+    }
+    classes
+}
+
+fn complete_wmi_class(call: &DynamicCompletionCall) -> Option<Vec<DynamicSuggestion>> {
+    let ns = flag_value(call, "namespace", Some("n")).unwrap_or_else(|| DEFAULT_NAMESPACE.into());
+    let prefix = positional_prefix(call, 0).to_lowercase();
+    let classes = cached_wmi_classes(&ns);
+
+    let mut matches: Vec<DynamicSuggestion> = classes
+        .iter()
+        .filter(|c| c.to_lowercase().starts_with(&prefix))
+        .take(100)
+        .map(|c| suggestion(c.clone(), None, true))
+        .collect();
+
+    if matches.is_empty() && !prefix.is_empty() {
+        matches = classes
+            .iter()
+            .filter(|c| c.to_lowercase().contains(&prefix))
+            .take(100)
+            .map(|c| suggestion(c.clone(), None, true))
+            .collect();
+    }
+
+    Some(matches)
+}
 
 pub fn commands() -> Vec<Box<dyn PluginCommand<Plugin = WindowsPlugin>>> {
     vec![Box::new(WmiQuery), Box::new(WmiGet), Box::new(WmiClasses)]
@@ -64,6 +121,20 @@ impl SimplePluginCommand for WmiQuery {
             .map_err(|e| win32_error(&e, format!("WMI query failed in '{namespace}'"), wql_span))?;
 
         Ok(Value::list(rows, span))
+    }
+
+    fn get_dynamic_completion(
+        &self,
+        _plugin: &WindowsPlugin,
+        _engine: &EngineInterface,
+        _call: DynamicCompletionCall,
+        arg_type: ArgType,
+        _experimental: ExperimentalMarker,
+    ) -> Option<Vec<DynamicSuggestion>> {
+        match arg_type {
+            ArgType::Flag(f) if f == "namespace" => static_suggestions(WMI_NAMESPACES),
+            _ => None,
+        }
     }
 }
 
@@ -149,6 +220,21 @@ impl SimplePluginCommand for WmiGet {
 
         Ok(Value::list(rows, span))
     }
+
+    fn get_dynamic_completion(
+        &self,
+        _plugin: &WindowsPlugin,
+        _engine: &EngineInterface,
+        call: DynamicCompletionCall,
+        arg_type: ArgType,
+        _experimental: ExperimentalMarker,
+    ) -> Option<Vec<DynamicSuggestion>> {
+        match arg_type {
+            ArgType::Positional(0) => complete_wmi_class(&call),
+            ArgType::Flag(f) if f == "namespace" => static_suggestions(WMI_NAMESPACES),
+            _ => None,
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -207,6 +293,20 @@ impl SimplePluginCommand for WmiClasses {
             .map(|c| Value::string(c, span))
             .collect();
         Ok(Value::list(vals, span))
+    }
+
+    fn get_dynamic_completion(
+        &self,
+        _plugin: &WindowsPlugin,
+        _engine: &EngineInterface,
+        _call: DynamicCompletionCall,
+        arg_type: ArgType,
+        _experimental: ExperimentalMarker,
+    ) -> Option<Vec<DynamicSuggestion>> {
+        match arg_type {
+            ArgType::Flag(f) if f == "namespace" => static_suggestions(WMI_NAMESPACES),
+            _ => None,
+        }
     }
 }
 

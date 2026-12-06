@@ -443,6 +443,77 @@ pub fn list_services(filter: ServiceFilter, state: StateFilter) -> Result<Vec<Se
     Ok(entries)
 }
 
+/// Fast service name + display name + state enumeration without opening per-service configs (for tab completion).
+pub fn list_service_names_fast() -> Result<Vec<(String, String, &'static str)>> {
+    let scm = open_scm(SC_MANAGER_CONNECT | SC_MANAGER_ENUMERATE_SERVICE)?;
+    let mut needed = 0u32;
+    let mut returned = 0u32;
+    let mut resume = 0u32;
+
+    let first = unsafe {
+        EnumServicesStatusExW(
+            scm.0,
+            SC_ENUM_PROCESS_INFO,
+            SERVICE_WIN32,
+            SERVICE_STATE_ALL,
+            None,
+            &mut needed,
+            &mut returned,
+            Some(&mut resume),
+            PCWSTR::null(),
+        )
+    };
+    if let Err(err) = first {
+        if err.code() != ERROR_MORE_DATA.to_hresult() {
+            return Err(err);
+        }
+    }
+
+    let mut buf = vec![0u8; (needed as usize).max(4096)];
+    let mut out = Vec::new();
+    resume = 0;
+
+    loop {
+        returned = 0;
+        needed = 0;
+        let res = unsafe {
+            EnumServicesStatusExW(
+                scm.0,
+                SC_ENUM_PROCESS_INFO,
+                SERVICE_WIN32,
+                SERVICE_STATE_ALL,
+                Some(&mut buf),
+                &mut needed,
+                &mut returned,
+                Some(&mut resume),
+                PCWSTR::null(),
+            )
+        };
+        let more = match res {
+            Ok(()) => false,
+            Err(err) if err.code() == ERROR_MORE_DATA.to_hresult() => true,
+            Err(err) => return Err(err),
+        };
+        let slice = unsafe {
+            std::slice::from_raw_parts(
+                buf.as_ptr().cast::<ENUM_SERVICE_STATUS_PROCESSW>(),
+                returned as usize,
+            )
+        };
+        for item in slice {
+            let name = unsafe { pwstr_to_string(item.lpServiceName) };
+            let display = unsafe { pwstr_to_string(item.lpDisplayName) };
+            let state = state_to_str(item.ServiceStatusProcess.dwCurrentState);
+            out.push((name, display, state));
+        }
+        if !more {
+            break;
+        }
+    }
+
+    Ok(out)
+}
+
 pub fn get_service(name: &str) -> Result<ServiceDetail> {
     let scm = open_scm(SC_MANAGER_CONNECT)?;
     let svc = open_service(&scm, name, SERVICE_QUERY_STATUS | SERVICE_QUERY_CONFIG)?;

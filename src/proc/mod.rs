@@ -1,14 +1,36 @@
 mod win32;
 
-use nu_plugin::{EngineInterface, EvaluatedCall, PluginCommand, SimplePluginCommand};
-use nu_protocol::{Category, LabeledError, Signature, Span, SyntaxShape, Type, Value, record};
+use nu_plugin::{
+    DynamicCompletionCall, EngineInterface, EvaluatedCall, PluginCommand, SimplePluginCommand,
+};
+use nu_protocol::engine::{ArgType, ExperimentalMarker};
+use nu_protocol::{
+    Category, DynamicSuggestion, LabeledError, Signature, Span, SyntaxShape, Type, Value, record,
+};
 
 use crate::WindowsPlugin;
+use crate::complete::{positional_prefix, suggestion};
 use crate::win_util::win32_code_error;
 
 use win32::{
-    get_token_detail, inspect_process_basic, list_handles, list_modules, list_processes,
+    get_token_detail, inspect_process_basic, list_handles, list_modules, list_process_ids_fast,
+    list_processes,
 };
+
+fn complete_pid(call: &DynamicCompletionCall) -> Option<Vec<DynamicSuggestion>> {
+    let prefix = positional_prefix(call, 0);
+    let procs = list_process_ids_fast().ok()?;
+    let items: Vec<DynamicSuggestion> = procs
+        .into_iter()
+        .filter(|(pid, name)| {
+            let pid_str = pid.to_string();
+            pid_str.starts_with(&prefix) || name.to_lowercase().contains(&prefix.to_lowercase())
+        })
+        .take(100)
+        .map(|(pid, name)| suggestion(pid.to_string(), Some(name), true))
+        .collect();
+    Some(items)
+}
 
 pub fn commands() -> Vec<Box<dyn PluginCommand<Plugin = WindowsPlugin>>> {
     vec![
@@ -211,6 +233,20 @@ impl SimplePluginCommand for ProcTokens {
             span,
         ))
     }
+
+    fn get_dynamic_completion(
+        &self,
+        _plugin: &WindowsPlugin,
+        _engine: &EngineInterface,
+        call: DynamicCompletionCall,
+        arg_type: ArgType,
+        _experimental: ExperimentalMarker,
+    ) -> Option<Vec<DynamicSuggestion>> {
+        match arg_type {
+            ArgType::Positional(0) => complete_pid(&call),
+            _ => None,
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -268,6 +304,20 @@ impl SimplePluginCommand for ProcModules {
             .collect();
 
         Ok(Value::list(rows, span))
+    }
+
+    fn get_dynamic_completion(
+        &self,
+        _plugin: &WindowsPlugin,
+        _engine: &EngineInterface,
+        call: DynamicCompletionCall,
+        arg_type: ArgType,
+        _experimental: ExperimentalMarker,
+    ) -> Option<Vec<DynamicSuggestion>> {
+        match arg_type {
+            ArgType::Positional(0) => complete_pid(&call),
+            _ => None,
+        }
     }
 }
 
@@ -327,6 +377,20 @@ impl SimplePluginCommand for ProcHandles {
             .collect();
 
         Ok(Value::list(rows, span))
+    }
+
+    fn get_dynamic_completion(
+        &self,
+        _plugin: &WindowsPlugin,
+        _engine: &EngineInterface,
+        call: DynamicCompletionCall,
+        arg_type: ArgType,
+        _experimental: ExperimentalMarker,
+    ) -> Option<Vec<DynamicSuggestion>> {
+        match arg_type {
+            ArgType::Positional(0) => complete_pid(&call),
+            _ => None,
+        }
     }
 }
 

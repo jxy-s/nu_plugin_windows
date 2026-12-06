@@ -1,9 +1,13 @@
+// Nushell's `get_dynamic_completion` uses `ExperimentalMarker`, which is marked deprecated.
+#![allow(deprecated)]
+
 #[cfg(feature = "acl")]
 mod acl;
 #[cfg(feature = "cert")]
 mod cert;
 #[cfg(feature = "clip")]
 mod clip;
+pub mod complete;
 #[cfg(feature = "etw")]
 mod etw;
 #[cfg(feature = "evtx")]

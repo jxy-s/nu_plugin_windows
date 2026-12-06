@@ -2,16 +2,46 @@ mod win32;
 
 use std::time::Duration;
 
-use nu_plugin::{EngineInterface, EvaluatedCall, PluginCommand, SimplePluginCommand};
-use nu_protocol::{Category, LabeledError, Signature, Span, SyntaxShape, Type, Value, record};
+use nu_plugin::{
+    DynamicCompletionCall, EngineInterface, EvaluatedCall, PluginCommand, SimplePluginCommand,
+};
+use nu_protocol::engine::{ArgType, ExperimentalMarker};
+use nu_protocol::{
+    Category, DynamicSuggestion, LabeledError, Signature, Span, SyntaxShape, Type, Value, record,
+};
 
 use crate::WindowsPlugin;
+use crate::complete::{positional_prefix, quote_if_needed, static_suggestions, suggestion};
 use crate::win_util::win32_error;
 
 use win32::{
-    ServiceDetail, ServiceFilter, StateFilter, get_service, list_services, restart_service,
-    start_service, stop_service,
+    ServiceDetail, ServiceFilter, StateFilter, get_service, list_service_names_fast, list_services,
+    restart_service, start_service, stop_service,
 };
+
+const SVC_STATES: &[(&str, &str)] = &[
+    ("active", "Running or pending services"),
+    ("inactive", "Stopped services"),
+    ("all", "All services"),
+];
+
+pub fn complete_service_name(prefix: &str) -> Option<Vec<DynamicSuggestion>> {
+    let lower = prefix.to_lowercase();
+    let services = list_service_names_fast().ok()?;
+    let items: Vec<DynamicSuggestion> = services
+        .into_iter()
+        .filter(|(name, _, _)| name.to_lowercase().starts_with(&lower))
+        .take(100)
+        .map(|(name, display, state)| {
+            suggestion(
+                quote_if_needed(&name),
+                Some(format!("{display} ({state})")),
+                true,
+            )
+        })
+        .collect();
+    Some(items)
+}
 
 pub fn commands() -> Vec<Box<dyn PluginCommand<Plugin = WindowsPlugin>>> {
     vec![
@@ -182,6 +212,20 @@ impl SimplePluginCommand for SvcLs {
 
         Ok(Value::list(rows, span))
     }
+
+    fn get_dynamic_completion(
+        &self,
+        _plugin: &WindowsPlugin,
+        _engine: &EngineInterface,
+        _call: DynamicCompletionCall,
+        arg_type: ArgType,
+        _experimental: ExperimentalMarker,
+    ) -> Option<Vec<DynamicSuggestion>> {
+        match arg_type {
+            ArgType::Flag(f) if f == "state" => static_suggestions(SVC_STATES),
+            _ => None,
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -223,6 +267,20 @@ impl SimplePluginCommand for SvcGet {
             .map_err(|e| win32_error(&e, format!("failed to query service '{name}'"), name_span))?;
 
         Ok(detail_to_value(detail, span))
+    }
+
+    fn get_dynamic_completion(
+        &self,
+        _plugin: &WindowsPlugin,
+        _engine: &EngineInterface,
+        call: DynamicCompletionCall,
+        arg_type: ArgType,
+        _experimental: ExperimentalMarker,
+    ) -> Option<Vec<DynamicSuggestion>> {
+        match arg_type {
+            ArgType::Positional(0) => complete_service_name(&positional_prefix(&call, 0)),
+            _ => None,
+        }
     }
 }
 
@@ -282,6 +340,20 @@ impl SimplePluginCommand for SvcStart {
 
         Ok(detail_to_value(detail, span))
     }
+
+    fn get_dynamic_completion(
+        &self,
+        _plugin: &WindowsPlugin,
+        _engine: &EngineInterface,
+        call: DynamicCompletionCall,
+        arg_type: ArgType,
+        _experimental: ExperimentalMarker,
+    ) -> Option<Vec<DynamicSuggestion>> {
+        match arg_type {
+            ArgType::Positional(0) => complete_service_name(&positional_prefix(&call, 0)),
+            _ => None,
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -333,6 +405,20 @@ impl SimplePluginCommand for SvcStop {
 
         Ok(detail_to_value(detail, span))
     }
+
+    fn get_dynamic_completion(
+        &self,
+        _plugin: &WindowsPlugin,
+        _engine: &EngineInterface,
+        call: DynamicCompletionCall,
+        arg_type: ArgType,
+        _experimental: ExperimentalMarker,
+    ) -> Option<Vec<DynamicSuggestion>> {
+        match arg_type {
+            ArgType::Positional(0) => complete_service_name(&positional_prefix(&call, 0)),
+            _ => None,
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -383,6 +469,20 @@ impl SimplePluginCommand for SvcRestart {
         })?;
 
         Ok(detail_to_value(detail, span))
+    }
+
+    fn get_dynamic_completion(
+        &self,
+        _plugin: &WindowsPlugin,
+        _engine: &EngineInterface,
+        call: DynamicCompletionCall,
+        arg_type: ArgType,
+        _experimental: ExperimentalMarker,
+    ) -> Option<Vec<DynamicSuggestion>> {
+        match arg_type {
+            ArgType::Positional(0) => complete_service_name(&positional_prefix(&call, 0)),
+            _ => None,
+        }
     }
 }
 
