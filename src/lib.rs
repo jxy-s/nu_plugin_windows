@@ -10,6 +10,8 @@ mod etw;
 mod evtx;
 #[cfg(feature = "pe")]
 mod pe;
+#[cfg(feature = "proc")]
+mod proc;
 #[cfg(feature = "reg")]
 mod reg;
 #[cfg(feature = "svc")]
@@ -45,6 +47,8 @@ impl Plugin for WindowsPlugin {
         cmds.extend(evtx::commands());
         #[cfg(feature = "pe")]
         cmds.extend(pe::commands());
+        #[cfg(feature = "proc")]
+        cmds.extend(proc::commands());
         #[cfg(feature = "reg")]
         cmds.extend(reg::commands());
         #[cfg(feature = "svc")]

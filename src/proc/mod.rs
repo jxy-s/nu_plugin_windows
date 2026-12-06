@@ -1,0 +1,471 @@
+mod win32;
+
+use nu_plugin::{EngineInterface, EvaluatedCall, PluginCommand, SimplePluginCommand};
+use nu_protocol::{Category, LabeledError, Signature, Span, SyntaxShape, Type, Value, record};
+
+use crate::WindowsPlugin;
+use crate::win_util::win32_code_error;
+
+use win32::{
+    get_token_detail, inspect_process_basic, list_handles, list_modules, list_processes,
+};
+
+pub fn commands() -> Vec<Box<dyn PluginCommand<Plugin = WindowsPlugin>>> {
+    vec![
+        Box::new(ProcLs),
+        Box::new(ProcTokens),
+        Box::new(ProcModules),
+        Box::new(ProcHandles),
+        Box::new(ProcEnrich),
+    ]
+}
+
+fn opt_str(o: Option<&str>, span: Span) -> Value {
+    match o {
+        Some(s) => Value::string(s, span),
+        None => Value::nothing(span),
+    }
+}
+
+fn opt_string(o: Option<String>, span: Span) -> Value {
+    match o {
+        Some(s) => Value::string(s, span),
+        None => Value::nothing(span),
+    }
+}
+
+fn opt_u32(o: Option<u32>, span: Span) -> Value {
+    match o {
+        Some(v) => Value::int(v as i64, span),
+        None => Value::nothing(span),
+    }
+}
+
+fn opt_bool(o: Option<bool>, span: Span) -> Value {
+    match o {
+        Some(b) => Value::bool(b, span),
+        None => Value::nothing(span),
+    }
+}
+
+fn parse_pid_arg(call: &EvaluatedCall, span: Span) -> Result<u32, LabeledError> {
+    let raw: i64 = call.req(0)?;
+    let arg_span = call.nth(0).map(|v| v.span()).unwrap_or(span);
+    u32::try_from(raw)
+        .map_err(|_| LabeledError::new("PID must be a non-negative 32-bit integer").with_label("invalid pid", arg_span))
+}
+
+// ---------------------------------------------------------------------------
+// proc ls
+// ---------------------------------------------------------------------------
+
+struct ProcLs;
+
+impl SimplePluginCommand for ProcLs {
+    type Plugin = WindowsPlugin;
+
+    fn name(&self) -> &str {
+        "proc ls"
+    }
+
+    fn description(&self) -> &str {
+        "List Windows processes with session ID, user, integrity level, elevation, WOW64, and image path."
+    }
+
+    fn signature(&self) -> Signature {
+        Signature::build(SimplePluginCommand::name(self))
+            .input_output_type(Type::Nothing, Type::table())
+            .category(Category::System)
+    }
+
+    fn run(
+        &self,
+        _plugin: &WindowsPlugin,
+        _engine: &EngineInterface,
+        call: &EvaluatedCall,
+        _input: &Value,
+    ) -> Result<Value, LabeledError> {
+        let span = call.head;
+        let procs = list_processes()
+            .map_err(|c| win32_code_error(c, "failed to enumerate processes", span))?;
+
+        let rows: Vec<Value> = procs
+            .into_iter()
+            .map(|p| {
+                Value::record(
+                    record! {
+                        "pid" => Value::int(p.pid as i64, span),
+                        "ppid" => Value::int(p.ppid as i64, span),
+                        "name" => Value::string(p.name, span),
+                        "threads" => Value::int(p.threads as i64, span),
+                        "session_id" => opt_u32(p.session_id, span),
+                        "user" => opt_string(p.user, span),
+                        "integrity" => opt_str(p.integrity, span),
+                        "elevated" => opt_bool(p.elevated, span),
+                        "wow64" => opt_bool(p.wow64, span),
+                        "path" => opt_string(p.path, span),
+                    },
+                    span,
+                )
+            })
+            .collect();
+
+        Ok(Value::list(rows, span))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// proc tokens
+// ---------------------------------------------------------------------------
+
+struct ProcTokens;
+
+impl SimplePluginCommand for ProcTokens {
+    type Plugin = WindowsPlugin;
+
+    fn name(&self) -> &str {
+        "proc tokens"
+    }
+
+    fn description(&self) -> &str {
+        "Inspect a process's access token (user, integrity, elevation, privileges, and groups)."
+    }
+
+    fn signature(&self) -> Signature {
+        Signature::build(SimplePluginCommand::name(self))
+            .required("pid", SyntaxShape::Int, "Process ID.")
+            .input_output_type(Type::Nothing, Type::record())
+            .category(Category::System)
+    }
+
+    fn run(
+        &self,
+        _plugin: &WindowsPlugin,
+        _engine: &EngineInterface,
+        call: &EvaluatedCall,
+        _input: &Value,
+    ) -> Result<Value, LabeledError> {
+        let span = call.head;
+        let pid = parse_pid_arg(call, span)?;
+        let pid_span = call.nth(0).map(|v| v.span()).unwrap_or(span);
+
+        let detail = get_token_detail(pid).map_err(|c| {
+            win32_code_error(c, format!("failed to inspect token for PID {pid}"), pid_span)
+        })?;
+
+        let privs: Vec<Value> = detail
+            .privileges
+            .into_iter()
+            .map(|p| {
+                Value::record(
+                    record! {
+                        "name" => Value::string(p.name, span),
+                        "enabled" => Value::bool(p.enabled, span),
+                        "enabled_by_default" => Value::bool(p.enabled_by_default, span),
+                        "removed" => Value::bool(p.removed, span),
+                    },
+                    span,
+                )
+            })
+            .collect();
+
+        let groups: Vec<Value> = detail
+            .groups
+            .into_iter()
+            .map(|g| {
+                let attrs: Vec<Value> = g
+                    .attributes
+                    .into_iter()
+                    .map(|a| Value::string(a, span))
+                    .collect();
+                Value::record(
+                    record! {
+                        "account" => Value::string(g.account, span),
+                        "sid" => Value::string(g.sid, span),
+                        "attributes" => Value::list(attrs, span),
+                    },
+                    span,
+                )
+            })
+            .collect();
+
+        let rid_val = match detail.integrity_rid {
+            Some(r) => Value::string(format!("{r:#06X}"), span),
+            None => Value::nothing(span),
+        };
+
+        Ok(Value::record(
+            record! {
+                "pid" => Value::int(detail.pid as i64, span),
+                "user" => opt_string(detail.user, span),
+                "user_sid" => opt_string(detail.user_sid, span),
+                "integrity" => opt_str(detail.integrity, span),
+                "integrity_rid" => rid_val,
+                "elevated" => opt_bool(detail.elevated, span),
+                "elevation_type" => opt_str(detail.elevation_type, span),
+                "session_id" => opt_u32(detail.session_id, span),
+                "app_container" => opt_bool(detail.app_container, span),
+                "privileges" => Value::list(privs, span),
+                "groups" => Value::list(groups, span),
+            },
+            span,
+        ))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// proc modules
+// ---------------------------------------------------------------------------
+
+struct ProcModules;
+
+impl SimplePluginCommand for ProcModules {
+    type Plugin = WindowsPlugin;
+
+    fn name(&self) -> &str {
+        "proc modules"
+    }
+
+    fn description(&self) -> &str {
+        "List loaded DLLs/modules for a process."
+    }
+
+    fn signature(&self) -> Signature {
+        Signature::build(SimplePluginCommand::name(self))
+            .required("pid", SyntaxShape::Int, "Process ID.")
+            .input_output_type(Type::Nothing, Type::table())
+            .category(Category::System)
+    }
+
+    fn run(
+        &self,
+        _plugin: &WindowsPlugin,
+        _engine: &EngineInterface,
+        call: &EvaluatedCall,
+        _input: &Value,
+    ) -> Result<Value, LabeledError> {
+        let span = call.head;
+        let pid = parse_pid_arg(call, span)?;
+        let pid_span = call.nth(0).map(|v| v.span()).unwrap_or(span);
+
+        let modules = list_modules(pid).map_err(|c| {
+            win32_code_error(c, format!("failed to list modules for PID {pid}"), pid_span)
+        })?;
+
+        let rows: Vec<Value> = modules
+            .into_iter()
+            .map(|m| {
+                Value::record(
+                    record! {
+                        "name" => Value::string(m.name, span),
+                        "base" => Value::string(format!("{:#018X}", m.base), span),
+                        "size" => Value::filesize(m.size as i64, span),
+                        "path" => Value::string(m.path, span),
+                    },
+                    span,
+                )
+            })
+            .collect();
+
+        Ok(Value::list(rows, span))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// proc handles
+// ---------------------------------------------------------------------------
+
+struct ProcHandles;
+
+impl SimplePluginCommand for ProcHandles {
+    type Plugin = WindowsPlugin;
+
+    fn name(&self) -> &str {
+        "proc handles"
+    }
+
+    fn description(&self) -> &str {
+        "List open kernel handles for a process."
+    }
+
+    fn signature(&self) -> Signature {
+        Signature::build(SimplePluginCommand::name(self))
+            .required("pid", SyntaxShape::Int, "Process ID.")
+            .input_output_type(Type::Nothing, Type::table())
+            .category(Category::System)
+    }
+
+    fn run(
+        &self,
+        _plugin: &WindowsPlugin,
+        _engine: &EngineInterface,
+        call: &EvaluatedCall,
+        _input: &Value,
+    ) -> Result<Value, LabeledError> {
+        let span = call.head;
+        let pid = parse_pid_arg(call, span)?;
+        let pid_span = call.nth(0).map(|v| v.span()).unwrap_or(span);
+
+        let handles = list_handles(pid).map_err(|c| {
+            win32_code_error(c, format!("failed to enumerate handles for PID {pid}"), pid_span)
+        })?;
+
+        let rows: Vec<Value> = handles
+            .into_iter()
+            .map(|h| {
+                Value::record(
+                    record! {
+                        "handle" => Value::string(format!("{:#X}", h.handle), span),
+                        "type" => Value::string(h.obj_type, span),
+                        "access" => Value::string(format!("{:#010X}", h.access), span),
+                        "object" => Value::string(format!("{:#018X}", h.object), span),
+                        "name" => opt_string(h.name, span),
+                    },
+                    span,
+                )
+            })
+            .collect();
+
+        Ok(Value::list(rows, span))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// proc enrich
+// ---------------------------------------------------------------------------
+
+struct ProcEnrich;
+
+impl SimplePluginCommand for ProcEnrich {
+    type Plugin = WindowsPlugin;
+
+    fn name(&self) -> &str {
+        "proc enrich"
+    }
+
+    fn description(&self) -> &str {
+        "Enrich a table or record (such as `ps` output) with Windows user, integrity, elevation, session, and path."
+    }
+
+    fn signature(&self) -> Signature {
+        Signature::build(SimplePluginCommand::name(self))
+            .named(
+                "column",
+                SyntaxShape::String,
+                "Column containing the process ID (default: 'pid').",
+                Some('c'),
+            )
+            .input_output_types(vec![
+                (Type::table(), Type::table()),
+                (Type::record(), Type::record()),
+            ])
+            .category(Category::System)
+    }
+
+    fn run(
+        &self,
+        _plugin: &WindowsPlugin,
+        _engine: &EngineInterface,
+        call: &EvaluatedCall,
+        input: &Value,
+    ) -> Result<Value, LabeledError> {
+        let span = call.head;
+        let col: String = call.get_flag("column")?.unwrap_or_else(|| "pid".into());
+
+        match input {
+            Value::List { vals, .. } => {
+                let mut out = Vec::with_capacity(vals.len());
+                for item in vals {
+                    out.push(enrich_record(item, &col, span)?);
+                }
+                Ok(Value::list(out, span))
+            }
+            Value::Record { .. } => enrich_record(input, &col, span),
+            other => Err(LabeledError::new(format!(
+                "expected table or record input, got {}",
+                other.get_type()
+            ))
+            .with_label("pipe a table (like `ps`) or record into `proc enrich`", span)),
+        }
+    }
+}
+
+fn enrich_record(val: &Value, col: &str, span: Span) -> Result<Value, LabeledError> {
+    let mut rec = val
+        .as_record()
+        .map_err(|_| {
+            LabeledError::new("expected record element in table")
+                .with_label("not a record", val.span())
+        })?
+        .clone();
+
+    let pid = rec
+        .get(col)
+        .and_then(|v| v.as_int().ok())
+        .and_then(|n| u32::try_from(n).ok());
+
+    match pid {
+        Some(p) => {
+            let extra = inspect_process_basic(p);
+            rec.push("session_id", opt_u32(extra.session_id, span));
+            rec.push("user", opt_string(extra.user, span));
+            rec.push("integrity", opt_str(extra.integrity, span));
+            rec.push("elevated", opt_bool(extra.elevated, span));
+            rec.push("wow64", opt_bool(extra.wow64, span));
+            rec.push("path", opt_string(extra.path, span));
+        }
+        None => {
+            rec.push("session_id", Value::nothing(span));
+            rec.push("user", Value::nothing(span));
+            rec.push("integrity", Value::nothing(span));
+            rec.push("elevated", Value::nothing(span));
+            rec.push("wow64", Value::nothing(span));
+            rec.push("path", Value::nothing(span));
+        }
+    }
+
+    Ok(Value::record(rec, span))
+}
+
+#[cfg(test)]
+mod tests {
+    use nu_plugin_test_support::PluginTest;
+
+    use crate::WindowsPlugin;
+
+    #[test]
+    fn proc_inspect_self() {
+        let pid = std::process::id();
+        let mut test = PluginTest::new("windows", WindowsPlugin.into()).unwrap();
+
+        let procs = test
+            .eval("proc ls")
+            .unwrap()
+            .into_value(nu_protocol::Span::test_data())
+            .unwrap();
+        assert!(!procs.as_list().unwrap().is_empty());
+
+        let tok = test
+            .eval(&format!("proc tokens {pid}"))
+            .unwrap()
+            .into_value(nu_protocol::Span::test_data())
+            .unwrap();
+        let trec = tok.as_record().unwrap();
+        assert!(trec.get("user").unwrap().as_str().is_ok());
+        assert!(trec.get("integrity").unwrap().as_str().is_ok());
+
+        let mods = test
+            .eval(&format!("proc modules {pid}"))
+            .unwrap()
+            .into_value(nu_protocol::Span::test_data())
+            .unwrap();
+        assert!(!mods.as_list().unwrap().is_empty());
+
+        let handles = test
+            .eval(&format!("proc handles {pid}"))
+            .unwrap()
+            .into_value(nu_protocol::Span::test_data())
+            .unwrap();
+        assert!(!handles.as_list().unwrap().is_empty());
+    }
+}
