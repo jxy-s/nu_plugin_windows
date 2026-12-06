@@ -6,7 +6,7 @@ description = "Windows-native commands and formatters for Nushell"
 license = "MIT"
 
 [features]
-default = ["reg", "svc", "winerr", "evtx"]
+default = ["reg", "svc", "winerr", "evtx", "pe"]
 reg = ["windows/Win32_System_Registry"]
 svc = ["windows/Win32_System_Services"]
 winerr = [
@@ -18,11 +18,19 @@ evtx = [
     "windows/Win32_System_EventLog",
     "windows/Win32_System_Threading",
 ]
+pe = [
+    "dep:pelite",
+    "windows/Win32_Security_Cryptography",
+    "windows/Win32_Security_Cryptography_Catalog",
+    "windows/Win32_Security_WinTrust",
+    "windows/Win32_Storage_FileSystem",
+]
 
 [dependencies]
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 nu-plugin = "0.117.0"
 nu-protocol = "0.117.0"
+pelite = { version = "0.10", optional = true }
 quick-xml = { version = "0.37", optional = true }
 windows = { version = "0.62", features = ["Win32_Foundation"] }
 

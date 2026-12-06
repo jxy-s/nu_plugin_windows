@@ -1,0 +1,365 @@
+mod authenticode;
+mod parse;
+
+use std::path::{Path, PathBuf};
+
+use nu_plugin::{EngineInterface, EvaluatedCall, PluginCommand, SimplePluginCommand};
+use nu_protocol::{Category, LabeledError, PipelineData, Signature, Span, SyntaxShape, Type, Value};
+
+use crate::WindowsPlugin;
+
+use authenticode::verify_authenticode;
+use parse::{PeSummary, parse_pe};
+
+pub fn commands() -> Vec<Box<dyn PluginCommand<Plugin = WindowsPlugin>>> {
+    vec![
+        Box::new(FromPe),
+        Box::new(PeHeaders),
+        Box::new(PeSections),
+        Box::new(PeImports),
+        Box::new(PeExports),
+        Box::new(PeSig),
+    ]
+}
+
+fn resolve_path(engine: &EngineInterface, raw: &str, span: Span) -> Result<PathBuf, LabeledError> {
+    let p = Path::new(raw);
+    if p.is_absolute() {
+        return Ok(p.to_path_buf());
+    }
+    let cwd = engine.get_current_dir().map_err(|e| {
+        LabeledError::new(format!("failed to get current directory: {e}"))
+            .with_label("cwd lookup failed", span)
+    })?;
+    Ok(Path::new(&cwd).join(p))
+}
+
+fn load_pe_from_arg_or_input(
+    engine: &EngineInterface,
+    call: &EvaluatedCall,
+    input: &Value,
+) -> Result<PeSummary, LabeledError> {
+    let span = call.head;
+    if let Some(raw_path) = call.opt::<String>(0)? {
+        let path_span = call.nth(0).map(|v| v.span()).unwrap_or(span);
+        let full = resolve_path(engine, &raw_path, path_span)?;
+        let bytes = std::fs::read(&full).map_err(|e| {
+            LabeledError::new(format!("failed to read '{}': {e}", full.display()))
+                .with_label("file read failed", path_span)
+        })?;
+        return parse_pe(&bytes)
+            .map_err(|msg| LabeledError::new(msg).with_label("PE parse error", path_span));
+    }
+
+    match input {
+        Value::Binary { val, .. } => parse_pe(val)
+            .map_err(|msg| LabeledError::new(msg).with_label("PE parse error", input.span())),
+        Value::Nothing { .. } => Err(LabeledError::new("missing PE file path or binary input")
+            .with_label("pass a file path or pipe binary data", span)),
+        other => Err(LabeledError::new(format!(
+            "expected binary PE input, got {}",
+            other.get_type()
+        ))
+        .with_label("expected binary data", input.span())),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// from pe
+// ---------------------------------------------------------------------------
+
+struct FromPe;
+
+impl PluginCommand for FromPe {
+    type Plugin = WindowsPlugin;
+
+    fn name(&self) -> &str {
+        "from pe"
+    }
+
+    fn description(&self) -> &str {
+        "Parse a PE/COFF binary (EXE/DLL/SYS) into headers, sections, imports, exports, PDB, and version info."
+    }
+
+    fn signature(&self) -> Signature {
+        Signature::build(self.name())
+            .input_output_type(Type::Binary, Type::record())
+            .category(Category::Formats)
+    }
+
+    fn run(
+        &self,
+        _plugin: &WindowsPlugin,
+        _engine: &EngineInterface,
+        call: &EvaluatedCall,
+        input: PipelineData,
+    ) -> Result<PipelineData, LabeledError> {
+        let span = call.head;
+        let bytes = match input {
+            PipelineData::ByteStream(stream, _) => stream.into_bytes().map_err(|e| {
+                LabeledError::new(format!("failed to read PE byte stream: {e}"))
+                    .with_label("stream read failed", span)
+            })?,
+            PipelineData::Value(Value::Binary { val, .. }, _) => val.to_vec(),
+            other => {
+                return Err(LabeledError::new(format!(
+                    "expected binary PE input, got {}",
+                    other.get_type()
+                ))
+                .with_label("expected binary data", span));
+            }
+        };
+
+        let summary = parse_pe(&bytes)
+            .map_err(|msg| LabeledError::new(msg).with_label("PE parse error", span))?;
+        Ok(PipelineData::Value(summary.full_to_value(span), None))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// pe headers
+// ---------------------------------------------------------------------------
+
+struct PeHeaders;
+
+impl SimplePluginCommand for PeHeaders {
+    type Plugin = WindowsPlugin;
+
+    fn name(&self) -> &str {
+        "pe headers"
+    }
+
+    fn description(&self) -> &str {
+        "Inspect PE headers, mitigations, CodeView PDB info, and version metadata."
+    }
+
+    fn signature(&self) -> Signature {
+        Signature::build(SimplePluginCommand::name(self))
+            .optional("path", SyntaxShape::Filepath, "Path to PE binary (or pipe binary data).")
+            .input_output_types(vec![
+                (Type::Nothing, Type::record()),
+                (Type::Binary, Type::record()),
+            ])
+            .category(Category::System)
+    }
+
+    fn run(
+        &self,
+        _plugin: &WindowsPlugin,
+        engine: &EngineInterface,
+        call: &EvaluatedCall,
+        input: &Value,
+    ) -> Result<Value, LabeledError> {
+        let summary = load_pe_from_arg_or_input(engine, call, input)?;
+        Ok(summary.headers_to_value(call.head))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// pe sections
+// ---------------------------------------------------------------------------
+
+struct PeSections;
+
+impl SimplePluginCommand for PeSections {
+    type Plugin = WindowsPlugin;
+
+    fn name(&self) -> &str {
+        "pe sections"
+    }
+
+    fn description(&self) -> &str {
+        "List PE sections with virtual/raw sizes, permissions, and Shannon entropy."
+    }
+
+    fn signature(&self) -> Signature {
+        Signature::build(SimplePluginCommand::name(self))
+            .optional("path", SyntaxShape::Filepath, "Path to PE binary (or pipe binary data).")
+            .input_output_types(vec![
+                (Type::Nothing, Type::table()),
+                (Type::Binary, Type::table()),
+            ])
+            .category(Category::System)
+    }
+
+    fn run(
+        &self,
+        _plugin: &WindowsPlugin,
+        engine: &EngineInterface,
+        call: &EvaluatedCall,
+        input: &Value,
+    ) -> Result<Value, LabeledError> {
+        let summary = load_pe_from_arg_or_input(engine, call, input)?;
+        Ok(summary.sections_to_value(call.head))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// pe imports
+// ---------------------------------------------------------------------------
+
+struct PeImports;
+
+impl SimplePluginCommand for PeImports {
+    type Plugin = WindowsPlugin;
+
+    fn name(&self) -> &str {
+        "pe imports"
+    }
+
+    fn description(&self) -> &str {
+        "List standard and delay-load PE imports."
+    }
+
+    fn signature(&self) -> Signature {
+        Signature::build(SimplePluginCommand::name(self))
+            .optional("path", SyntaxShape::Filepath, "Path to PE binary (or pipe binary data).")
+            .input_output_types(vec![
+                (Type::Nothing, Type::table()),
+                (Type::Binary, Type::table()),
+            ])
+            .category(Category::System)
+    }
+
+    fn run(
+        &self,
+        _plugin: &WindowsPlugin,
+        engine: &EngineInterface,
+        call: &EvaluatedCall,
+        input: &Value,
+    ) -> Result<Value, LabeledError> {
+        let summary = load_pe_from_arg_or_input(engine, call, input)?;
+        Ok(summary.imports_to_value(call.head))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// pe exports
+// ---------------------------------------------------------------------------
+
+struct PeExports;
+
+impl SimplePluginCommand for PeExports {
+    type Plugin = WindowsPlugin;
+
+    fn name(&self) -> &str {
+        "pe exports"
+    }
+
+    fn description(&self) -> &str {
+        "List PE exports including ordinals, RVAs, and forwarders."
+    }
+
+    fn signature(&self) -> Signature {
+        Signature::build(SimplePluginCommand::name(self))
+            .optional("path", SyntaxShape::Filepath, "Path to PE binary (or pipe binary data).")
+            .input_output_types(vec![
+                (Type::Nothing, Type::table()),
+                (Type::Binary, Type::table()),
+            ])
+            .category(Category::System)
+    }
+
+    fn run(
+        &self,
+        _plugin: &WindowsPlugin,
+        engine: &EngineInterface,
+        call: &EvaluatedCall,
+        input: &Value,
+    ) -> Result<Value, LabeledError> {
+        let summary = load_pe_from_arg_or_input(engine, call, input)?;
+        Ok(summary.exports_to_value(call.head))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// pe sig
+// ---------------------------------------------------------------------------
+
+struct PeSig;
+
+impl SimplePluginCommand for PeSig {
+    type Plugin = WindowsPlugin;
+
+    fn name(&self) -> &str {
+        "pe sig"
+    }
+
+    fn description(&self) -> &str {
+        "Verify Authenticode signature (embedded or Windows catalog) and extract signer certificate info."
+    }
+
+    fn signature(&self) -> Signature {
+        Signature::build(SimplePluginCommand::name(self))
+            .required("path", SyntaxShape::Filepath, "Path to the binary to verify.")
+            .input_output_type(Type::Nothing, Type::record())
+            .category(Category::System)
+    }
+
+    fn run(
+        &self,
+        _plugin: &WindowsPlugin,
+        engine: &EngineInterface,
+        call: &EvaluatedCall,
+        _input: &Value,
+    ) -> Result<Value, LabeledError> {
+        let span = call.head;
+        let raw_path: String = call.req(0)?;
+        let path_span = call.nth(0).map(|v| v.span()).unwrap_or(span);
+        let full = resolve_path(engine, &raw_path, path_span)?;
+
+        if !full.exists() {
+            return Err(
+                LabeledError::new(format!("file not found: '{}'", full.display()))
+                    .with_label("path does not exist", path_span),
+            );
+        }
+
+        let info = verify_authenticode(&full.to_string_lossy());
+        Ok(info.to_nu_value(span))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use nu_plugin_test_support::PluginTest;
+
+    use crate::WindowsPlugin;
+
+    #[test]
+    fn pe_inspect_ntdll() {
+        let mut test = PluginTest::new("windows", WindowsPlugin.into()).unwrap();
+
+        let hdr = test
+            .eval(r"pe headers C:\Windows\System32\ntdll.dll")
+            .unwrap()
+            .into_value(nu_protocol::Span::test_data())
+            .unwrap();
+        let rec = hdr.as_record().unwrap();
+        assert_eq!(rec.get("format").unwrap().as_str().unwrap(), "PE32+");
+        assert_eq!(rec.get("machine").unwrap().as_str().unwrap(), "x64");
+        assert!(rec.get("pdb").unwrap().as_record().is_ok());
+
+        let sections = test
+            .eval(r"pe sections C:\Windows\System32\ntdll.dll")
+            .unwrap()
+            .into_value(nu_protocol::Span::test_data())
+            .unwrap();
+        assert!(!sections.as_list().unwrap().is_empty());
+
+        let exports = test
+            .eval(r"pe exports C:\Windows\System32\ntdll.dll")
+            .unwrap()
+            .into_value(nu_protocol::Span::test_data())
+            .unwrap();
+        assert!(!exports.as_list().unwrap().is_empty());
+
+        let sig = test
+            .eval(r"pe sig C:\Windows\System32\ntdll.dll")
+            .unwrap()
+            .into_value(nu_protocol::Span::test_data())
+            .unwrap();
+        let sig_rec = sig.as_record().unwrap();
+        assert!(sig_rec.get("valid").unwrap().as_bool().unwrap());
+    }
+}
