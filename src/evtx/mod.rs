@@ -1,0 +1,392 @@
+mod win32;
+mod xml;
+
+use nu_plugin::{EngineInterface, EvaluatedCall, PluginCommand, SimplePluginCommand};
+use nu_protocol::{
+    Category, LabeledError, ListStream, PipelineData, Signature, Span, SyntaxShape, Type, Value,
+};
+
+use crate::WindowsPlugin;
+use crate::win_util::win32_error;
+
+use win32::{EvtQueryIter, EvtTailIter, QueryOptions, TempEvtxFile, list_channels};
+use xml::parse_level_str;
+
+pub fn commands() -> Vec<Box<dyn PluginCommand<Plugin = WindowsPlugin>>> {
+    vec![
+        Box::new(EvtxChannels),
+        Box::new(EvtxQuery),
+        Box::new(EvtxTail),
+        Box::new(FromEvtx),
+    ]
+}
+
+/// Build an XPath filter from optional `--xpath`, `--id`, `--level`, and `--provider` flags.
+fn build_xpath(call: &EvaluatedCall, span: Span) -> Result<String, LabeledError> {
+    if let Some(xpath) = call.get_flag::<String>("xpath")? {
+        return Ok(xpath);
+    }
+
+    let mut clauses = Vec::new();
+
+    if let Some(id) = call.get_flag::<i64>("id")? {
+        if id < 0 {
+            return Err(LabeledError::new("--id must be non-negative")
+                .with_label("invalid event id", span));
+        }
+        clauses.push(format!("EventID={id}"));
+    }
+
+    if let Some(level_val) = call.get_flag_value("level") {
+        let lspan = level_val.span();
+        let s = level_val.coerce_into_string().map_err(|_| {
+            LabeledError::new("invalid --level flag")
+                .with_label("expected critical, error, warning, info, or verbose", lspan)
+        })?;
+        let num = parse_level_str(&s)
+            .map_err(|msg| LabeledError::new(msg).with_label("invalid level", lspan))?;
+        clauses.push(format!("Level={num}"));
+    }
+
+    if let Some(provider) = call.get_flag::<String>("provider")? {
+        let escaped = provider.replace('\'', "&apos;");
+        clauses.push(format!("Provider[@Name='{escaped}']"));
+    }
+
+    if clauses.is_empty() {
+        Ok("*".into())
+    } else {
+        Ok(format!("*[System[{}]]", clauses.join(" and ")))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// evtx channels
+// ---------------------------------------------------------------------------
+
+struct EvtxChannels;
+
+impl SimplePluginCommand for EvtxChannels {
+    type Plugin = WindowsPlugin;
+
+    fn name(&self) -> &str {
+        "evtx channels"
+    }
+
+    fn description(&self) -> &str {
+        "List registered Windows Event Log channels."
+    }
+
+    fn signature(&self) -> Signature {
+        Signature::build(SimplePluginCommand::name(self))
+            .optional(
+                "filter",
+                SyntaxShape::String,
+                "Optional case-insensitive substring filter.",
+            )
+            .input_output_type(Type::Nothing, Type::List(Box::new(Type::String)))
+            .category(Category::System)
+    }
+
+    fn run(
+        &self,
+        _plugin: &WindowsPlugin,
+        _engine: &EngineInterface,
+        call: &EvaluatedCall,
+        _input: &Value,
+    ) -> Result<Value, LabeledError> {
+        let span = call.head;
+        let filter: Option<String> = call.opt(0)?;
+        let needle = filter.map(|s| s.to_lowercase());
+
+        let channels = list_channels()
+            .map_err(|e| win32_error(&e, "failed to enumerate event log channels", span))?;
+
+        let vals: Vec<Value> = channels
+            .into_iter()
+            .filter(|ch| match &needle {
+                Some(n) => ch.to_lowercase().contains(n),
+                None => true,
+            })
+            .map(|ch| Value::string(ch, span))
+            .collect();
+
+        Ok(Value::list(vals, span))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// evtx query
+// ---------------------------------------------------------------------------
+
+struct EvtxQuery;
+
+impl PluginCommand for EvtxQuery {
+    type Plugin = WindowsPlugin;
+
+    fn name(&self) -> &str {
+        "evtx query"
+    }
+
+    fn description(&self) -> &str {
+        "Stream events from a live Windows Event Log channel or an offline .evtx file."
+    }
+
+    fn signature(&self) -> Signature {
+        Signature::build(self.name())
+            .required(
+                "source",
+                SyntaxShape::String,
+                "Channel name (e.g. System, Application) or path to an .evtx file.",
+            )
+            .switch("file", "Treat source as an .evtx file path.", Some('f'))
+            .named("xpath", SyntaxShape::String, "Raw XPath query filter (default: '*').", Some('x'))
+            .named("id", SyntaxShape::Int, "Filter by EventID.", None)
+            .named(
+                "level",
+                SyntaxShape::String,
+                "Filter by level (critical, error, warning, info, verbose).",
+                None,
+            )
+            .named("provider", SyntaxShape::String, "Filter by Provider name.", None)
+            .named("limit", SyntaxShape::Int, "Maximum number of events to return.", Some('n'))
+            .switch("oldest", "Read oldest events first (default is newest first).", None)
+            .switch("no-message", "Skip EvtFormatMessage rendering for maximum speed.", None)
+            .switch("raw-xml", "Include the raw event XML string column.", None)
+            .input_output_type(Type::Nothing, Type::table())
+            .category(Category::System)
+    }
+
+    fn run(
+        &self,
+        _plugin: &WindowsPlugin,
+        engine: &EngineInterface,
+        call: &EvaluatedCall,
+        _input: PipelineData,
+    ) -> Result<PipelineData, LabeledError> {
+        let span = call.head;
+        let source: String = call.req(0)?;
+        let source_span = call.nth(0).map(|v| v.span()).unwrap_or(span);
+        let explicit_file = call.has_flag("file")?;
+        let is_file = explicit_file || source.to_ascii_lowercase().ends_with(".evtx");
+        let xpath = build_xpath(call, span)?;
+        let oldest_first = call.has_flag("oldest")?;
+        let include_message = !call.has_flag("no-message")?;
+        let include_xml = call.has_flag("raw-xml")?;
+
+        let limit: Option<usize> = match call.get_flag::<i64>("limit")? {
+            Some(n) if n >= 0 => Some(n as usize),
+            Some(_) => {
+                return Err(LabeledError::new("--limit must be non-negative")
+                    .with_label("invalid limit", span));
+            }
+            None => None,
+        };
+
+        let signals = engine.signals().clone();
+        let opts = QueryOptions {
+            is_file,
+            oldest_first,
+            include_message,
+            include_xml,
+            limit,
+            span,
+        };
+
+        let iter = EvtQueryIter::open(&source, &xpath, opts, signals.clone(), None).map_err(|e| {
+            win32_error(&e, format!("failed to query event log '{source}'"), source_span)
+        })?;
+
+        Ok(PipelineData::ListStream(
+            ListStream::new(iter, span, signals),
+            None,
+        ))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// evtx tail
+// ---------------------------------------------------------------------------
+
+struct EvtxTail;
+
+impl PluginCommand for EvtxTail {
+    type Plugin = WindowsPlugin;
+
+    fn name(&self) -> &str {
+        "evtx tail"
+    }
+
+    fn description(&self) -> &str {
+        "Stream live future events from a Windows Event Log channel."
+    }
+
+    fn signature(&self) -> Signature {
+        Signature::build(self.name())
+            .required("channel", SyntaxShape::String, "Live channel name (e.g. System, Application).")
+            .named("xpath", SyntaxShape::String, "Raw XPath query filter (default: '*').", Some('x'))
+            .named("id", SyntaxShape::Int, "Filter by EventID.", None)
+            .named(
+                "level",
+                SyntaxShape::String,
+                "Filter by level (critical, error, warning, info, verbose).",
+                None,
+            )
+            .named("provider", SyntaxShape::String, "Filter by Provider name.", None)
+            .switch("no-message", "Skip EvtFormatMessage rendering.", None)
+            .switch("raw-xml", "Include the raw event XML string column.", None)
+            .input_output_type(Type::Nothing, Type::table())
+            .category(Category::System)
+    }
+
+    fn run(
+        &self,
+        _plugin: &WindowsPlugin,
+        engine: &EngineInterface,
+        call: &EvaluatedCall,
+        _input: PipelineData,
+    ) -> Result<PipelineData, LabeledError> {
+        let span = call.head;
+        let channel: String = call.req(0)?;
+        let channel_span = call.nth(0).map(|v| v.span()).unwrap_or(span);
+        let xpath = build_xpath(call, span)?;
+        let include_message = !call.has_flag("no-message")?;
+        let include_xml = call.has_flag("raw-xml")?;
+
+        let signals = engine.signals().clone();
+        let iter = EvtTailIter::open(
+            &channel,
+            &xpath,
+            include_message,
+            include_xml,
+            span,
+            signals.clone(),
+        )
+        .map_err(|e| {
+            win32_error(
+                &e,
+                format!("failed to subscribe to event log channel '{channel}'"),
+                channel_span,
+            )
+        })?;
+
+        Ok(PipelineData::ListStream(
+            ListStream::new(iter, span, signals),
+            None,
+        ))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// from evtx
+// ---------------------------------------------------------------------------
+
+struct FromEvtx;
+
+impl PluginCommand for FromEvtx {
+    type Plugin = WindowsPlugin;
+
+    fn name(&self) -> &str {
+        "from evtx"
+    }
+
+    fn description(&self) -> &str {
+        "Parse binary .evtx data into a stream of structured event records (enables `open foo.evtx`)."
+    }
+
+    fn signature(&self) -> Signature {
+        Signature::build(self.name())
+            .switch("oldest", "Read oldest events first (default is newest first).", None)
+            .switch("no-message", "Skip EvtFormatMessage rendering for maximum speed.", None)
+            .switch("raw-xml", "Include the raw event XML string column.", None)
+            .input_output_type(Type::Binary, Type::table())
+            .category(Category::Formats)
+    }
+
+    fn run(
+        &self,
+        _plugin: &WindowsPlugin,
+        engine: &EngineInterface,
+        call: &EvaluatedCall,
+        input: PipelineData,
+    ) -> Result<PipelineData, LabeledError> {
+        let span = call.head;
+        let oldest_first = call.has_flag("oldest")?;
+        let include_message = !call.has_flag("no-message")?;
+        let include_xml = call.has_flag("raw-xml")?;
+
+        let bytes = match input {
+            PipelineData::ByteStream(stream, _) => stream.into_bytes().map_err(|e| {
+                LabeledError::new(format!("failed to read evtx byte stream: {e}"))
+                    .with_label("stream read failed", span)
+            })?,
+            PipelineData::Value(Value::Binary { val, .. }, _) => val.to_vec(),
+            other => {
+                return Err(LabeledError::new(format!(
+                    "expected binary .evtx input, got {}",
+                    other.get_type()
+                ))
+                .with_label("expected binary data", span));
+            }
+        };
+
+        let temp = TempEvtxFile::create(&bytes).map_err(|e| {
+            LabeledError::new(format!("failed to create temporary .evtx file: {e}"))
+                .with_label("temp file error", span)
+        })?;
+        let path_str = temp.path_str();
+
+        let signals = engine.signals().clone();
+        let opts = QueryOptions {
+            is_file: true,
+            oldest_first,
+            include_message,
+            include_xml,
+            limit: None,
+            span,
+        };
+
+        let iter = EvtQueryIter::open(&path_str, "*", opts, signals.clone(), Some(temp))
+            .map_err(|e| win32_error(&e, "failed to parse .evtx binary data", span))?;
+
+        Ok(PipelineData::ListStream(
+            ListStream::new(iter, span, signals),
+            None,
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use nu_plugin_test_support::PluginTest;
+
+    use crate::WindowsPlugin;
+
+    #[test]
+    fn evtx_channels_lists_system() {
+        let mut test = PluginTest::new("windows", WindowsPlugin.into()).unwrap();
+        let val = test
+            .eval("evtx channels system")
+            .unwrap()
+            .into_value(nu_protocol::Span::test_data())
+            .unwrap();
+        let list = val.as_list().unwrap();
+        assert!(list.iter().any(|v| v.as_str() == Ok("System")));
+    }
+
+    #[test]
+    fn evtx_query_system_limit() {
+        let mut test = PluginTest::new("windows", WindowsPlugin.into()).unwrap();
+        let val = test
+            .eval("evtx query System --limit 3")
+            .unwrap()
+            .into_value(nu_protocol::Span::test_data())
+            .unwrap();
+        let list = val.as_list().unwrap();
+        assert_eq!(list.len(), 3);
+        let first = list[0].as_record().unwrap();
+        assert_eq!(first.get("channel").unwrap().as_str().unwrap(), "System");
+        assert!(first.get("event_id").is_some());
+        assert!(first.get("data").unwrap().as_record().is_ok());
+    }
+}
