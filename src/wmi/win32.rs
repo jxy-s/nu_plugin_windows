@@ -3,7 +3,7 @@ use std::sync::Once;
 use std::thread;
 
 use chrono::{FixedOffset, NaiveDate, NaiveDateTime, NaiveTime, TimeZone};
-use nu_protocol::{Record, Span, Value};
+use nu_protocol::{Record, Signals, Span, Value};
 use windows::Win32::Foundation::VARIANT_BOOL;
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
@@ -16,14 +16,14 @@ use windows::Win32::System::Ole::{
 use windows::Win32::System::Rpc::{RPC_C_AUTHN_WINNT, RPC_C_AUTHZ_NONE};
 use windows::Win32::System::Variant::{
     VARENUM, VARIANT, VT_ARRAY, VT_BOOL, VT_BSTR, VT_EMPTY, VT_I1, VT_I2, VT_I4, VT_I8, VT_INT,
-    VT_NULL, VT_R4, VT_R8, VT_UI1, VT_UI2, VT_UI4, VT_UI8, VT_UINT,
+    VT_NULL, VT_R4, VT_R8, VT_UI1, VT_UI2, VT_UI4, VT_UI8, VT_UINT, VT_UNKNOWN,
 };
 use windows::Win32::System::Wmi::{
     CIM_DATETIME, CIM_SINT64, CIM_UINT8, CIM_UINT16, CIM_UINT32, CIM_UINT64, IWbemClassObject,
     IWbemLocator, IWbemServices, WBEM_FLAG_FORWARD_ONLY, WBEM_FLAG_NONSYSTEM_ONLY,
-    WBEM_FLAG_RETURN_IMMEDIATELY, WBEM_INFINITE, WbemLocator,
+    WBEM_FLAG_RETURN_IMMEDIATELY, WBEM_S_TIMEDOUT, WbemLocator,
 };
-use windows::core::{BSTR, Error, Result};
+use windows::core::{BSTR, Error, HRESULT, IUnknown, Interface, Result};
 
 struct ComGuard;
 
@@ -113,6 +113,7 @@ pub fn exec_wql(
     wql: String,
     include_system: bool,
     span: Span,
+    signals: Option<Signals>,
 ) -> Result<Vec<Value>> {
     run_in_mta(move || {
         let services = connect_wmi(&namespace)?;
@@ -127,17 +128,23 @@ pub fn exec_wql(
 
         let mut rows = Vec::new();
         loop {
+            if signals.as_ref().is_some_and(|s| s.interrupted()) {
+                break;
+            }
             let mut objs: [Option<IWbemClassObject>; 16] = Default::default();
             let mut returned = 0u32;
-            let hr = unsafe { enumerator.Next(WBEM_INFINITE, &mut objs, &mut returned) };
+            let hr = unsafe { enumerator.Next(500, &mut objs, &mut returned) };
             if hr.is_err() {
                 return Err(Error::from_hresult(hr));
             }
+            for obj in objs.into_iter().take(returned as usize).flatten() {
+                rows.push(wbem_object_to_value_depth(&obj, include_system, span, 0)?);
+            }
+            if hr == HRESULT(WBEM_S_TIMEDOUT.0) {
+                continue;
+            }
             if returned == 0 {
                 break;
-            }
-            for obj in objs.into_iter().take(returned as usize).flatten() {
-                rows.push(wbem_object_to_value(&obj, include_system, span)?);
             }
         }
 
@@ -145,7 +152,11 @@ pub fn exec_wql(
     })
 }
 
-pub fn list_classes(namespace: String, filter: Option<String>) -> Result<Vec<String>> {
+pub fn list_classes(
+    namespace: String,
+    filter: Option<String>,
+    signals: Option<Signals>,
+) -> Result<Vec<String>> {
     run_in_mta(move || {
         let services = connect_wmi(&namespace)?;
         let enumerator = unsafe {
@@ -160,14 +171,14 @@ pub fn list_classes(namespace: String, filter: Option<String>) -> Result<Vec<Str
         let mut names = Vec::new();
 
         loop {
+            if signals.as_ref().is_some_and(|s| s.interrupted()) {
+                break;
+            }
             let mut objs: [Option<IWbemClassObject>; 64] = [const { None }; 64];
             let mut returned = 0u32;
-            let hr = unsafe { enumerator.Next(WBEM_INFINITE, &mut objs, &mut returned) };
+            let hr = unsafe { enumerator.Next(500, &mut objs, &mut returned) };
             if hr.is_err() {
                 return Err(Error::from_hresult(hr));
-            }
-            if returned == 0 {
-                break;
             }
             for obj in objs.into_iter().take(returned as usize).flatten() {
                 let mut val = VARIANT::default();
@@ -184,7 +195,7 @@ pub fn list_classes(namespace: String, filter: Option<String>) -> Result<Vec<Str
                 };
                 if res.is_ok() {
                     if let Value::String { val: name, .. } =
-                        variant_to_nu_value(&val, cim_type, Span::unknown())
+                        variant_to_nu_value(&val, cim_type, Span::unknown(), 0)
                     {
                         let matches = match &needle {
                             Some(n) => name.to_lowercase().contains(n),
@@ -196,6 +207,12 @@ pub fn list_classes(namespace: String, filter: Option<String>) -> Result<Vec<Str
                     }
                 }
             }
+            if hr == HRESULT(WBEM_S_TIMEDOUT.0) {
+                continue;
+            }
+            if returned == 0 {
+                break;
+            }
         }
 
         names.sort_unstable();
@@ -203,7 +220,15 @@ pub fn list_classes(namespace: String, filter: Option<String>) -> Result<Vec<Str
     })
 }
 
-fn wbem_object_to_value(obj: &IWbemClassObject, include_system: bool, span: Span) -> Result<Value> {
+fn wbem_object_to_value_depth(
+    obj: &IWbemClassObject,
+    include_system: bool,
+    span: Span,
+    depth: usize,
+) -> Result<Value> {
+    if depth > 8 {
+        return Ok(Value::nothing(span));
+    }
     let enum_flags = if include_system {
         0
     } else {
@@ -231,7 +256,7 @@ fn wbem_object_to_value(obj: &IWbemClassObject, include_system: bool, span: Span
         }
 
         let prop_name = name.to_string();
-        let nu_val = variant_to_nu_value(&val, cim_type, span);
+        let nu_val = variant_to_nu_value(&val, cim_type, span, depth);
         rec.push(prop_name, nu_val);
     }
 
@@ -239,7 +264,7 @@ fn wbem_object_to_value(obj: &IWbemClassObject, include_system: bool, span: Span
     Ok(Value::record(rec, span))
 }
 
-fn variant_to_nu_value(var: &VARIANT, cim_type: i32, span: Span) -> Value {
+fn variant_to_nu_value(var: &VARIANT, cim_type: i32, span: Span, depth: usize) -> Value {
     let vt = var.vt();
 
     if vt == VT_NULL || vt == VT_EMPTY {
@@ -248,7 +273,7 @@ fn variant_to_nu_value(var: &VARIANT, cim_type: i32, span: Span) -> Value {
 
     if (vt.0 & VT_ARRAY.0) != 0 {
         let psa = unsafe { var.Anonymous.Anonymous.Anonymous.parray };
-        return safearray_to_nu_value(psa, cim_type, span);
+        return safearray_to_nu_value(psa, cim_type, span, depth);
     }
 
     unsafe {
@@ -291,6 +316,15 @@ fn variant_to_nu_value(var: &VARIANT, cim_type: i32, span: Span) -> Value {
                 let s = inner.bstrVal.to_string();
                 decode_cim_string(&s, cim_type, span)
             }
+            VT_UNKNOWN => {
+                if let Some(unk) = inner.punkVal.as_ref()
+                    && let Ok(embedded) = unk.cast::<IWbemClassObject>()
+                    && let Ok(val) = wbem_object_to_value_depth(&embedded, false, span, depth + 1)
+                {
+                    return val;
+                }
+                Value::nothing(span)
+            }
             _ => Value::string(format!("VARIANT(vt={})", vt.0), span),
         }
     }
@@ -314,7 +348,7 @@ fn decode_cim_string(s: &str, cim_type: i32, span: Span) -> Value {
     Value::string(s.to_string(), span)
 }
 
-fn safearray_to_nu_value(psa: *mut SAFEARRAY, cim_type: i32, span: Span) -> Value {
+fn safearray_to_nu_value(psa: *mut SAFEARRAY, cim_type: i32, span: Span, depth: usize) -> Value {
     if psa.is_null() {
         return Value::list(Vec::new(), span);
     }
@@ -331,7 +365,7 @@ fn safearray_to_nu_value(psa: *mut SAFEARRAY, cim_type: i32, span: Span) -> Valu
 
     let mut items = Vec::new();
     for idx in lbound..=ubound {
-        let val = read_safearray_element(psa, idx, elem_vt, cim_type, span);
+        let val = read_safearray_element(psa, idx, elem_vt, cim_type, span, depth);
         items.push(val);
     }
     Value::list(items, span)
@@ -343,6 +377,7 @@ fn read_safearray_element(
     vt: VARENUM,
     cim_type: i32,
     span: Span,
+    depth: usize,
 ) -> Value {
     let base_cim = cim_type & 0x0FFF;
     unsafe {
@@ -438,6 +473,21 @@ fn read_safearray_element(
                     return Value::float(v, span);
                 }
             }
+            VT_UNKNOWN => {
+                let mut unk: Option<IUnknown> = None;
+                if SafeArrayGetElement(psa, &idx, (&mut unk as *mut Option<IUnknown>).cast::<c_void>())
+                    .is_ok()
+                {
+                    if let Some(u) = unk
+                        && let Ok(embedded) = u.cast::<IWbemClassObject>()
+                        && let Ok(val) =
+                            wbem_object_to_value_depth(&embedded, false, span, depth + 1)
+                    {
+                        return val;
+                    }
+                    return Value::nothing(span);
+                }
+            }
             _ => {}
         }
     }
@@ -497,10 +547,10 @@ mod tests {
             SafeArrayPutElement(psa, &idx, (&mut val as *mut i32).cast::<c_void>()).unwrap();
             let span = Span::test_data();
 
-            let unsigned = safearray_to_nu_value(psa, CIM_UINT32.0 | 0x2000, span);
+            let unsigned = safearray_to_nu_value(psa, CIM_UINT32.0 | 0x2000, span, 0);
             assert_eq!(unsigned.as_list().unwrap()[0].as_int().unwrap(), 4_293_918_720);
 
-            let signed = safearray_to_nu_value(psa, 0x2000, span);
+            let signed = safearray_to_nu_value(psa, 0x2000, span, 0);
             assert_eq!(signed.as_list().unwrap()[0].as_int().unwrap(), -1_048_576);
 
             let _ = SafeArrayDestroy(psa);

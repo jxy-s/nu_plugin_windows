@@ -39,7 +39,7 @@ fn cached_wmi_classes(namespace: &str) -> Vec<String> {
             return cached.clone();
         }
     }
-    let classes = list_classes(namespace.to_string(), None).unwrap_or_default();
+    let classes = list_classes(namespace.to_string(), None, None).unwrap_or_default();
     if let Ok(mut guard) = map.lock() {
         guard.insert(key, classes.clone());
     }
@@ -116,7 +116,7 @@ impl SimplePluginCommand for WmiQuery {
     fn run(
         &self,
         _plugin: &WindowsPlugin,
-        _engine: &EngineInterface,
+        engine: &EngineInterface,
         call: &EvaluatedCall,
         _input: &Value,
     ) -> Result<Value, LabeledError> {
@@ -128,7 +128,13 @@ impl SimplePluginCommand for WmiQuery {
             .unwrap_or_else(|| DEFAULT_NAMESPACE.into());
         let include_system = call.has_flag("system")?;
 
-        let rows = exec_wql(namespace.clone(), wql, include_system, span)
+        let rows = exec_wql(
+            namespace.clone(),
+            wql,
+            include_system,
+            span,
+            Some(engine.signals().clone()),
+        )
             .map_err(|e| win32_error(&e, format!("WMI query failed in '{namespace}'"), wql_span))?;
 
         Ok(Value::list(rows, span))
@@ -203,7 +209,7 @@ impl SimplePluginCommand for WmiGet {
     fn run(
         &self,
         _plugin: &WindowsPlugin,
-        _engine: &EngineInterface,
+        engine: &EngineInterface,
         call: &EvaluatedCall,
         _input: &Value,
     ) -> Result<Value, LabeledError> {
@@ -229,7 +235,14 @@ impl SimplePluginCommand for WmiGet {
             _ => format!("SELECT {select_cols} FROM {class}"),
         };
 
-        let rows = exec_wql(namespace.clone(), wql, include_system, span).map_err(|e| {
+        let rows = exec_wql(
+            namespace.clone(),
+            wql,
+            include_system,
+            span,
+            Some(engine.signals().clone()),
+        )
+        .map_err(|e| {
             win32_error(
                 &e,
                 format!("failed to query WMI class '{class}' in '{namespace}'"),
@@ -293,7 +306,7 @@ impl SimplePluginCommand for WmiClasses {
     fn run(
         &self,
         _plugin: &WindowsPlugin,
-        _engine: &EngineInterface,
+        engine: &EngineInterface,
         call: &EvaluatedCall,
         _input: &Value,
     ) -> Result<Value, LabeledError> {
@@ -303,7 +316,8 @@ impl SimplePluginCommand for WmiClasses {
             .get_flag("namespace")?
             .unwrap_or_else(|| DEFAULT_NAMESPACE.into());
 
-        let classes = list_classes(namespace.clone(), filter).map_err(|e| {
+        let classes = list_classes(namespace.clone(), filter, Some(engine.signals().clone()))
+            .map_err(|e| {
             win32_error(
                 &e,
                 format!("failed to enumerate WMI classes in '{namespace}'"),
@@ -381,5 +395,29 @@ mod tests {
             list.iter()
                 .any(|v| v.as_str() == Ok("Win32_OperatingSystem"))
         );
+    }
+
+    #[test]
+    fn wmi_decodes_embedded_objects() {
+        let mut test = PluginTest::new("windows", WindowsPlugin.into()).unwrap();
+        let val = test
+            .eval(r"wmi get MSFT_ScheduledTask -n root\Microsoft\Windows\TaskScheduler -p [TaskName Principal Actions]")
+            .unwrap()
+            .into_value(nu_protocol::Span::test_data())
+            .unwrap();
+        let list = val.as_list().unwrap();
+        assert!(!list.is_empty());
+        let first = list[0].as_record().unwrap();
+        assert!(
+            first.get("Principal").unwrap().as_record().is_ok(),
+            "Principal should decode as a nested record"
+        );
+        let actions = first.get("Actions").unwrap().as_list().unwrap();
+        if !actions.is_empty() {
+            assert!(
+                actions[0].as_record().is_ok(),
+                "Actions elements should decode as nested records"
+            );
+        }
     }
 }
