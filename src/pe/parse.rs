@@ -58,11 +58,59 @@ pub struct ExportInfo {
     pub forwarder: Option<String>,
 }
 
+fn validate_pe_alignment(
+    sections: &pelite::pe64::headers::SectionHeaders,
+    data_dirs: &[pelite::image::IMAGE_DATA_DIRECTORY],
+) -> Result<(), String> {
+    for sec in sections.iter() {
+        if sec.PointerToRawData % 8 != 0 || sec.VirtualAddress % 8 != 0 {
+            return Err(format!(
+                "malformed PE binary: unaligned section (raw_offset={:#x}, va={:#x})",
+                sec.PointerToRawData, sec.VirtualAddress
+            ));
+        }
+    }
+    for (idx, dir) in data_dirs.iter().enumerate() {
+        if dir.Size > 0 && dir.VirtualAddress.checked_add(dir.Size).is_none() {
+            return Err(format!(
+                "malformed PE binary: data directory {idx} overflows u32"
+            ));
+        }
+    }
+    const CHECKED_DIRS: &[usize] = &[
+        pelite::image::IMAGE_DIRECTORY_ENTRY_EXPORT,
+        pelite::image::IMAGE_DIRECTORY_ENTRY_IMPORT,
+        pelite::image::IMAGE_DIRECTORY_ENTRY_RESOURCE,
+        pelite::image::IMAGE_DIRECTORY_ENTRY_DEBUG,
+        pelite::image::IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT,
+    ];
+    for &idx in CHECKED_DIRS {
+        if let Some(dir) = data_dirs.get(idx)
+            && dir.Size > 0
+            && dir.VirtualAddress % 4 != 0
+        {
+            return Err(format!(
+                "malformed PE binary: unaligned data directory {idx} (rva={:#x})",
+                dir.VirtualAddress
+            ));
+        }
+    }
+    Ok(())
+}
+
 pub fn parse_pe(bytes: &[u8]) -> Result<PeSummary, String> {
-    // pelite assumes 4-byte-aligned input and may panic on malformed/crafted headers in debug builds.
-    let aligned: Vec<u32> = {
-        let words = bytes.len().div_ceil(4);
-        let mut buf = vec![0u32; words];
+    if bytes.len() >= 64 {
+        let e_lfanew = u32::from_le_bytes([bytes[60], bytes[61], bytes[62], bytes[63]]);
+        if e_lfanew % 4 != 0 {
+            return Err(format!(
+                "malformed PE binary: unaligned PE header offset ({e_lfanew:#x})"
+            ));
+        }
+    }
+    // pelite casts slices to up to 8-byte-aligned header/table structs.
+    let aligned: Vec<u64> = {
+        let words = bytes.len().div_ceil(8);
+        let mut buf = vec![0u64; words];
         let dst =
             unsafe { std::slice::from_raw_parts_mut(buf.as_mut_ptr().cast::<u8>(), bytes.len()) };
         dst.copy_from_slice(bytes);
@@ -72,8 +120,14 @@ pub fn parse_pe(bytes: &[u8]) -> Result<PeSummary, String> {
     let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let file = PeFile::from_bytes(slice).map_err(|e| format!("invalid PE binary: {e}"))?;
         match file {
-            Wrap::T32(pe) => Ok(extract_pe32(pe, slice)),
-            Wrap::T64(pe) => Ok(extract_pe64(pe, slice)),
+            Wrap::T32(pe) => {
+                validate_pe_alignment(pe.section_headers(), pe.data_directory())?;
+                Ok(extract_pe32(pe, slice))
+            }
+            Wrap::T64(pe) => {
+                validate_pe_alignment(pe.section_headers(), pe.data_directory())?;
+                Ok(extract_pe64(pe, slice))
+            }
         }
     }));
     match res {
@@ -657,5 +711,69 @@ impl PeSummary {
         rec.push("imports", self.imports_to_value(span));
         rec.push("exports", self.exports_to_value(span));
         Value::record(rec, span)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_pe;
+
+    fn load_version_dll() -> Vec<u8> {
+        std::fs::read(r"C:\Windows\System32\version.dll").expect("read version.dll")
+    }
+
+    #[test]
+    fn rejects_unaligned_section_raw_offset() {
+        let mut bytes = load_version_dll();
+        let e_lfanew = u32::from_le_bytes(bytes[60..64].try_into().unwrap()) as usize;
+        let opt_size =
+            u16::from_le_bytes(bytes[e_lfanew + 20..e_lfanew + 22].try_into().unwrap()) as usize;
+        let first_sec = e_lfanew + 24 + opt_size;
+        // PointerToRawData is at offset 20 in IMAGE_SECTION_HEADER.
+        let raw_ptr_off = first_sec + 20;
+        let orig = u32::from_le_bytes(bytes[raw_ptr_off..raw_ptr_off + 4].try_into().unwrap());
+        bytes[raw_ptr_off..raw_ptr_off + 4].copy_from_slice(&(orig | 1).to_le_bytes());
+
+        let err = parse_pe(&bytes).err().expect("should reject unaligned section");
+        assert!(err.contains("unaligned section"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn rejects_unaligned_resource_directory_rva() {
+        let mut bytes = load_version_dll();
+        let e_lfanew = u32::from_le_bytes(bytes[60..64].try_into().unwrap()) as usize;
+        let opt_start = e_lfanew + 24;
+        let magic = u16::from_le_bytes(bytes[opt_start..opt_start + 2].try_into().unwrap());
+        let dd_start = opt_start + if magic == 0x20b { 112 } else { 96 };
+        // Resource directory is index 2 (each entry is 8 bytes).
+        let rsrc_rva_off = dd_start + 2 * 8;
+        let orig = u32::from_le_bytes(bytes[rsrc_rva_off..rsrc_rva_off + 4].try_into().unwrap());
+        bytes[rsrc_rva_off..rsrc_rva_off + 4].copy_from_slice(&(orig | 1).to_le_bytes());
+
+        let err = parse_pe(&bytes)
+            .err()
+            .expect("should reject unaligned resource dir");
+        assert!(
+            err.contains("unaligned data directory"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn rejects_overflowing_data_directory() {
+        let mut bytes = load_version_dll();
+        let e_lfanew = u32::from_le_bytes(bytes[60..64].try_into().unwrap()) as usize;
+        let opt_start = e_lfanew + 24;
+        let magic = u16::from_le_bytes(bytes[opt_start..opt_start + 2].try_into().unwrap());
+        let dd_start = opt_start + if magic == 0x20b { 112 } else { 96 };
+        // Security directory is index 4.
+        let sec_dir_off = dd_start + 4 * 8;
+        bytes[sec_dir_off..sec_dir_off + 4].copy_from_slice(&0xFFFF_FF00u32.to_le_bytes());
+        bytes[sec_dir_off + 4..sec_dir_off + 8].copy_from_slice(&0x200u32.to_le_bytes());
+
+        let err = parse_pe(&bytes)
+            .err()
+            .expect("should reject overflowing data directory");
+        assert!(err.contains("overflows u32"), "unexpected error: {err}");
     }
 }
