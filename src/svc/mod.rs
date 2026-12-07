@@ -335,8 +335,10 @@ impl SimplePluginCommand for SvcStart {
         let wait = call.has_flag("wait")?;
         let timeout = parse_timeout(call, span)?;
 
-        let detail = start_service(&name, &args, wait, timeout)
-            .map_err(|e| win32_error(&e, format!("failed to start service '{name}'"), name_span))?;
+        let detail = start_service(&name, &args, wait, timeout).map_err(|msg| {
+            LabeledError::new(format!("failed to start service '{name}': {msg}"))
+                .with_label("service start failed", name_span)
+        })?;
 
         Ok(detail_to_value(detail, span))
     }
@@ -400,8 +402,10 @@ impl SimplePluginCommand for SvcStop {
         let wait = call.has_flag("wait")?;
         let timeout = parse_timeout(call, span)?;
 
-        let detail = stop_service(&name, wait, timeout)
-            .map_err(|e| win32_error(&e, format!("failed to stop service '{name}'"), name_span))?;
+        let detail = stop_service(&name, wait, timeout).map_err(|msg| {
+            LabeledError::new(format!("failed to stop service '{name}': {msg}"))
+                .with_label("service stop failed", name_span)
+        })?;
 
         Ok(detail_to_value(detail, span))
     }

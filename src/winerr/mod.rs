@@ -1,12 +1,15 @@
 mod win32;
 
+use std::path::Path;
+
 use nu_plugin::{EngineInterface, EvaluatedCall, PluginCommand, SimplePluginCommand};
 use nu_protocol::{Category, LabeledError, Signature, Span, SyntaxShape, Type, Value, record};
 
 use crate::WindowsPlugin;
 
 use win32::{
-    DecodedError, decode_auto, decode_hresult, decode_ntstatus, decode_win32, parse_code_str,
+    DecodedError, decode_auto, decode_hresult, decode_ntstatus, decode_win32, load_custom_module,
+    parse_code_str,
 };
 
 pub fn commands() -> Vec<Box<dyn PluginCommand<Plugin = WindowsPlugin>>> {
@@ -150,7 +153,7 @@ impl SimplePluginCommand for WinErr {
     fn run(
         &self,
         _plugin: &WindowsPlugin,
-        _engine: &EngineInterface,
+        engine: &EngineInterface,
         call: &EvaluatedCall,
         input: &Value,
     ) -> Result<Value, LabeledError> {
@@ -183,7 +186,24 @@ impl SimplePluginCommand for WinErr {
             Mode::Auto
         };
 
-        let custom_module: Option<String> = call.get_flag("module")?;
+        let custom_module: Option<String> = match call.get_flag::<String>("module")? {
+            Some(raw_mod) => {
+                let p = Path::new(&raw_mod);
+                let resolved = if !p.is_absolute() && (raw_mod.contains('\\') || raw_mod.contains('/')) {
+                    match engine.get_current_dir() {
+                        Ok(cwd) => Path::new(&cwd).join(p).to_string_lossy().into_owned(),
+                        Err(_) => raw_mod,
+                    }
+                } else {
+                    raw_mod
+                };
+                load_custom_module(&resolved).map_err(|msg| {
+                    LabeledError::new(msg).with_label("could not load --module DLL", span)
+                })?;
+                Some(resolved)
+            }
+            None => None,
+        };
         let module_ref = custom_module.as_deref();
 
         let target = match call.nth(0) {

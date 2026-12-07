@@ -491,8 +491,24 @@ impl SimplePluginCommand for RegSet {
             None => None,
         };
 
-        let reg_data = nu_value_to_reg_data(&val, explicit_kind)?;
         let parsed = parse_path_arg(&raw_path, path_span)?;
+        let lookup_name = normalize_value_name(&raw_name);
+
+        // When --type is omitted, preserve the existing value's registry type if compatible
+        // (e.g. writing a string to an existing REG_EXPAND_SZ like Path keeps REG_EXPAND_SZ).
+        let effective_kind = match explicit_kind {
+            Some(k) => Some(k),
+            None => RegKey::open(&parsed, KEY_READ, view)
+                .ok()
+                .and_then(|k| k.get_value(lookup_name).ok())
+                .and_then(|existing| match (existing.kind, &val) {
+                    (RegValueKind::ExpandSz, Value::String { .. }) => Some(RegValueKind::ExpandSz),
+                    (RegValueKind::Qword, Value::Int { .. }) => Some(RegValueKind::Qword),
+                    _ => None,
+                }),
+        };
+
+        let reg_data = nu_value_to_reg_data(&val, effective_kind)?;
         let key = RegKey::create(&parsed, KEY_SET_VALUE, view).map_err(|code| {
             win32_code_error(
                 code,
@@ -501,7 +517,6 @@ impl SimplePluginCommand for RegSet {
             )
         })?;
 
-        let lookup_name = normalize_value_name(&raw_name);
         key.set_value(lookup_name, &reg_data).map_err(|code| {
             win32_code_error(
                 code,

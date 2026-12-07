@@ -42,6 +42,27 @@ fn resolve_file_path(
     Ok(Path::new(&cwd).join(p))
 }
 
+fn normalize_reg_acl_path(raw: &str) -> String {
+    let trimmed = raw.trim().trim_start_matches('\\');
+    let (head, rest) = match trimmed.split_once('\\') {
+        Some((h, r)) => (h, Some(r)),
+        None => (trimmed, None),
+    };
+    let hive = head.trim_end_matches(':');
+    let mapped = match hive.to_ascii_uppercase().as_str() {
+        "HKLM" | "HKEY_LOCAL_MACHINE" | "MACHINE" => "MACHINE",
+        "HKCU" | "HKEY_CURRENT_USER" | "CURRENT_USER" => "CURRENT_USER",
+        "HKCR" | "HKEY_CLASSES_ROOT" | "CLASSES_ROOT" => "CLASSES_ROOT",
+        "HKU" | "HKEY_USERS" | "USERS" => "USERS",
+        "HKCC" | "HKEY_CURRENT_CONFIG" | "CURRENT_CONFIG" => "CURRENT_CONFIG",
+        _ => return trimmed.to_string(),
+    };
+    match rest {
+        Some(r) if !r.is_empty() => format!("{mapped}\\{r}"),
+        _ => mapped.to_string(),
+    }
+}
+
 // ---------------------------------------------------------------------------
 // acl get
 // ---------------------------------------------------------------------------
@@ -100,7 +121,8 @@ impl SimplePluginCommand for AclGet {
             ObjectKind::File => resolve_file_path(engine, &raw_target, target_span)?
                 .to_string_lossy()
                 .into_owned(),
-            ObjectKind::Registry | ObjectKind::Service => raw_target,
+            ObjectKind::Registry => normalize_reg_acl_path(&raw_target),
+            ObjectKind::Service => raw_target,
         };
 
         let info = get_acl(&resolved, kind).map_err(|code| {

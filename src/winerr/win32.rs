@@ -127,7 +127,16 @@ pub struct DecodedError {
     pub message: Option<String>,
 }
 
-/// Parse an error code string in hex (`0x...`, or bare hex containing `a-f`), signed decimal, or unsigned decimal.
+pub fn load_custom_module(name: &str) -> Result<(), String> {
+    if load_datafile_module(name).is_some() {
+        Ok(())
+    } else {
+        Err(format!("failed to load module '{name}'"))
+    }
+}
+
+/// Parse an error code string in hex (`0x...`, or 8-digit hex HRESULT/NTSTATUS like `80070005`/`C0000022`),
+/// signed decimal, or unsigned decimal.
 pub fn parse_code_str(raw: &str) -> Result<u32, String> {
     let s = raw.trim().replace('_', "");
     if s.is_empty() {
@@ -144,6 +153,16 @@ pub fn parse_code_str(raw: &str) -> Result<u32, String> {
             .parse::<i32>()
             .map_err(|_| format!("invalid signed error code '{raw}'"))?;
         return Ok(signed as u32);
+    }
+
+    // 8-digit hex strings starting with 8/9/A-F (e.g. "80070005", "C0000022") are HRESULT/NTSTATUS hex.
+    if s.len() == 8
+        && s.chars().all(|c| c.is_ascii_hexdigit())
+        && matches!(s.as_bytes()[0], b'8' | b'9' | b'a'..=b'f' | b'A'..=b'F')
+    {
+        if let Ok(val) = u32::from_str_radix(&s, 16) {
+            return Ok(val);
+        }
     }
 
     if let Ok(val) = s.parse::<u32>() {
@@ -220,6 +239,10 @@ pub fn decode_hresult(raw: u32, custom_module: Option<&str>) -> DecodedError {
         }
     } else if let Some(msg) = format_system(raw) {
         (Some("system".into()), Some(msg))
+    } else if facility == 7 {
+        // Fallback for FACILITY_WIN32 HRESULTs wrapping WinHTTP (12000..=12199) or NetMsg (2100..=2999).
+        let w = decode_win32(code, None);
+        (w.source, w.message)
     } else if is_nt_wrapped {
         let unwrapped = raw & !0x1000_0000;
         match get_ntdll_handle().and_then(|h| format_from_hmodule(h, unwrapped)) {
@@ -322,6 +345,13 @@ pub fn decode_auto(raw: u32, custom_module: Option<&str>) -> DecodedError {
         if facility == 7 {
             return decode_hresult(raw, custom_module);
         }
+        // 0x8000_0000..=0x8000_0FFF are standard NTSTATUS warnings (e.g. STATUS_BUFFER_OVERFLOW 0x80000005).
+        if (raw & 0xFFFF_F000) == 0x8000_0000 {
+            let nt = decode_ntstatus(raw, custom_module);
+            if nt.message.is_some() {
+                return nt;
+            }
+        }
         let hr = decode_hresult(raw, custom_module);
         if hr.message.is_some() {
             return hr;
@@ -382,7 +412,9 @@ fn hresult_facility_name(facility: u32) -> Option<&'static str> {
         41 => Some("FACILITY_TPM_SOFTWARE"),
         42 => Some("FACILITY_UI"),
         43 => Some("FACILITY_XAML"),
-        48 => Some("FACILITY_FVE"),
+        44 => Some("FACILITY_ACTION_QUEUE"),
+        48 => Some("FACILITY_PLA"),
+        49 => Some("FACILITY_FVE"),
         50 => Some("FACILITY_FWP"),
         51 => Some("FACILITY_WINRM"),
         52 => Some("FACILITY_NDIS"),
@@ -392,43 +424,64 @@ fn hresult_facility_name(facility: u32) -> Option<&'static str> {
         56 => Some("FACILITY_USERMODE_VOLMGR"),
         57 => Some("FACILITY_BCD"),
         58 => Some("FACILITY_USERMODE_VHD"),
-        61 => Some("FACILITY_SDIAG"),
-        62 => Some("FACILITY_WEBSERVICES"),
+        59 => Some("FACILITY_USERMODE_HNS"),
+        60 => Some("FACILITY_SDIAG"),
+        61 => Some("FACILITY_WEBSERVICES"),
+        62 => Some("FACILITY_WPN"),
+        63 => Some("FACILITY_WINDOWS_STORE"),
+        64 => Some("FACILITY_INPUT"),
+        65 => Some("FACILITY_QUIC"),
+        66 => Some("FACILITY_EAP"),
+        70 => Some("FACILITY_IORING"),
         80 => Some("FACILITY_WINDOWS_DEFENDER"),
         _ => None,
     }
 }
 
 fn ntstatus_facility_name(facility: u32) -> Option<&'static str> {
+    // Verified against Windows SDK 10.0.26100.0 shared/ntstatus.h.
     match facility {
-        0 => Some("FACILITY_NT_DEFAULT"),
-        1 => Some("FACILITY_DEBUGGER"),
-        2 => Some("FACILITY_RPC_RUNTIME"),
-        3 => Some("FACILITY_RPC_STUBS"),
-        4 => Some("FACILITY_IO_ERROR_CODE"),
-        7 => Some("FACILITY_NTWIN32"),
-        9 => Some("FACILITY_NTCERT"),
-        10 => Some("FACILITY_NTSSPI"),
-        17 => Some("FACILITY_TERMINAL_SERVER"),
-        19 => Some("FACILITY_USB_ERROR_CODE"),
-        20 => Some("FACILITY_HID_ERROR_CODE"),
-        22 => Some("FACILITY_CLUSTER_ERROR_CODE"),
-        23 => Some("FACILITY_ACPI_ERROR_CODE"),
-        25 => Some("FACILITY_SXS_ERROR_CODE"),
-        26 => Some("FACILITY_TRANSACTION"),
-        27 => Some("FACILITY_COMMONLOG"),
-        28 => Some("FACILITY_VIDEO"),
-        29 => Some("FACILITY_MONITOR"),
-        30 => Some("FACILITY_GRAPHICS_KERNEL"),
-        32 => Some("FACILITY_DRIVER_FRAMEWORK"),
-        33 => Some("FACILITY_FVE_ERROR_CODE"),
-        34 => Some("FACILITY_FWP_ERROR_CODE"),
-        35 => Some("FACILITY_NDIS_ERROR_CODE"),
-        36 => Some("FACILITY_TPM"),
-        41 => Some("FACILITY_HYPERVISOR"),
-        54 => Some("FACILITY_BTH_ATT"),
-        55 => Some("FACILITY_SECUREBOOT"),
-        67 => Some("FACILITY_VSM"),
+        0x00 => Some("FACILITY_NT_DEFAULT"),
+        0x01 => Some("FACILITY_DEBUGGER"),
+        0x02 => Some("FACILITY_RPC_RUNTIME"),
+        0x03 => Some("FACILITY_RPC_STUBS"),
+        0x04 => Some("FACILITY_IO_ERROR_CODE"),
+        0x06 => Some("FACILITY_CODCLASS_ERROR_CODE"),
+        0x07 => Some("FACILITY_NTWIN32"),
+        0x08 => Some("FACILITY_NTCERT"),
+        0x09 => Some("FACILITY_NTSSPI"),
+        0x0A => Some("FACILITY_TERMINAL_SERVER"),
+        0x10 => Some("FACILITY_USB_ERROR_CODE"),
+        0x11 => Some("FACILITY_HID_ERROR_CODE"),
+        0x12 => Some("FACILITY_FIREWIRE_ERROR_CODE"),
+        0x13 => Some("FACILITY_CLUSTER_ERROR_CODE"),
+        0x14 => Some("FACILITY_ACPI_ERROR_CODE"),
+        0x15 => Some("FACILITY_SXS_ERROR_CODE"),
+        0x19 => Some("FACILITY_TRANSACTION"),
+        0x1A => Some("FACILITY_COMMONLOG"),
+        0x1B => Some("FACILITY_VIDEO"),
+        0x1C => Some("FACILITY_FILTER_MANAGER"),
+        0x1D => Some("FACILITY_MONITOR"),
+        0x1E => Some("FACILITY_GRAPHICS_KERNEL"),
+        0x1F => Some("FACILITY_CAMERA"),
+        0x20 => Some("FACILITY_DRIVER_FRAMEWORK"),
+        0x21 => Some("FACILITY_FVE_ERROR_CODE"),
+        0x22 => Some("FACILITY_FWP_ERROR_CODE"),
+        0x23 => Some("FACILITY_NDIS_ERROR_CODE"),
+        0x24 => Some("FACILITY_QUIC_ERROR_CODE"),
+        0x29 => Some("FACILITY_TPM"),
+        0x2A => Some("FACILITY_RTPM"),
+        0x35 => Some("FACILITY_HYPERVISOR"),
+        0x36 => Some("FACILITY_IPSEC"),
+        0x37 => Some("FACILITY_VIRTUALIZATION"),
+        0x38 => Some("FACILITY_VOLMGR"),
+        0x39 => Some("FACILITY_BCD_ERROR_CODE"),
+        0x3E => Some("FACILITY_WIN32K_NTUSER"),
+        0x3F => Some("FACILITY_WIN32K_NTGDI"),
+        0x40 => Some("FACILITY_RESUME_KEY_FILTER"),
+        0x41 => Some("FACILITY_RDBSS"),
+        0x42 => Some("FACILITY_BTH_ATT"),
+        0x43 => Some("FACILITY_SECUREBOOT"),
         _ => None,
     }
 }

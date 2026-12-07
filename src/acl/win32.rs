@@ -193,30 +193,52 @@ fn decode_file_rights(mask: u32) -> Vec<&'static str> {
     if (mask & FULL) == FULL || (mask & 0x1000_0000) != 0 {
         return vec!["full_control"];
     }
+
     let mut out = Vec::new();
-    if (mask & MODIFY) == MODIFY {
+    let mut rem = mask;
+
+    if (rem & MODIFY) == MODIFY {
         out.push("modify");
+        rem &= !MODIFY;
     } else {
-        if (mask & READ_EXEC) == READ_EXEC {
+        if (rem & READ_EXEC) == READ_EXEC {
             out.push("read_execute");
-        } else if (mask & READ) == READ || (mask & 0x8000_0000) != 0 {
+            rem &= !READ_EXEC;
+        } else if (rem & READ) == READ {
             out.push("read");
+            rem &= !READ;
         }
-        if (mask & WRITE) == WRITE || (mask & 0x4000_0000) != 0 {
+        if (rem & WRITE) == WRITE {
             out.push("write");
-        }
-        if (mask & 0x2000_0000) != 0 {
-            out.push("execute");
-        }
-        if (mask & 0x0001_0000) != 0 {
-            out.push("delete");
+            rem &= !WRITE;
         }
     }
-    if (mask & 0x0004_0000) != 0 {
-        out.push("write_dac");
-    }
-    if (mask & 0x0008_0000) != 0 {
-        out.push("write_owner");
+
+    // Emit any remaining individual rights outside the matched composite (e.g. WD/AD on C:\Windows\Tasks).
+    let extras: &[(u32, &str)] = &[
+        (0x8000_0000, "generic_read"),
+        (0x4000_0000, "generic_write"),
+        (0x2000_0000, "generic_execute"),
+        (0x0000_0001, "read_data"),
+        (0x0000_0002, "write_data"),
+        (0x0000_0004, "append_data"),
+        (0x0000_0008, "read_ea"),
+        (0x0000_0010, "write_ea"),
+        (0x0000_0020, "execute"),
+        (0x0000_0040, "delete_child"),
+        (0x0000_0080, "read_attributes"),
+        (0x0000_0100, "write_attributes"),
+        (0x0001_0000, "delete"),
+        (0x0002_0000, "read_control"),
+        (0x0004_0000, "write_dac"),
+        (0x0008_0000, "write_owner"),
+        (0x0010_0000, "synchronize"),
+    ];
+    for &(bit, name) in extras {
+        if (rem & bit) != 0 {
+            out.push(name);
+            rem &= !bit;
+        }
     }
     if out.is_empty() && mask != 0 {
         out.push("custom");

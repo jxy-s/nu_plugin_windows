@@ -23,7 +23,7 @@ use windows::Win32::System::Services::{
     SERVICE_SYSTEM_START, SERVICE_WIN32, SERVICE_WIN32_OWN_PROCESS, SERVICE_WIN32_SHARE_PROCESS,
     StartServiceW,
 };
-use windows::core::{Error, PCWSTR, PWSTR, Result};
+use windows::core::{PCWSTR, PWSTR, Result};
 
 use crate::win_util::to_wide;
 
@@ -597,13 +597,14 @@ pub fn start_service(
     args: &[String],
     wait: bool,
     timeout: Duration,
-) -> std::result::Result<ServiceDetail, Error> {
-    let scm = open_scm(SC_MANAGER_CONNECT)?;
+) -> std::result::Result<ServiceDetail, String> {
+    let scm = open_scm(SC_MANAGER_CONNECT).map_err(|e| e.to_string())?;
     let svc = open_service(
         &scm,
         name,
         SERVICE_START | SERVICE_QUERY_STATUS | SERVICE_QUERY_CONFIG,
-    )?;
+    )
+    .map_err(|e| e.to_string())?;
 
     let wide_args: Vec<Vec<u16>> = args.iter().map(|s| to_wide(s)).collect();
     let ptrs: Vec<PCWSTR> = wide_args.iter().map(|w| PCWSTR(w.as_ptr())).collect();
@@ -614,38 +615,39 @@ pub fn start_service(
     };
 
     unsafe {
-        StartServiceW(svc.0, arg_slice)?;
+        StartServiceW(svc.0, arg_slice).map_err(|e| e.to_string())?;
     }
 
     if wait {
-        let _ = wait_for_state(&svc, SERVICE_RUNNING, timeout);
+        wait_for_state(&svc, SERVICE_RUNNING, timeout)?;
     }
 
-    get_service(name)
+    get_service(name).map_err(|e| e.to_string())
 }
 
 pub fn stop_service(
     name: &str,
     wait: bool,
     timeout: Duration,
-) -> std::result::Result<ServiceDetail, Error> {
-    let scm = open_scm(SC_MANAGER_CONNECT)?;
+) -> std::result::Result<ServiceDetail, String> {
+    let scm = open_scm(SC_MANAGER_CONNECT).map_err(|e| e.to_string())?;
     let svc = open_service(
         &scm,
         name,
         SERVICE_STOP | SERVICE_QUERY_STATUS | SERVICE_QUERY_CONFIG,
-    )?;
+    )
+    .map_err(|e| e.to_string())?;
 
     let mut status = SERVICE_STATUS::default();
     unsafe {
-        ControlService(svc.0, SERVICE_CONTROL_STOP, &mut status)?;
+        ControlService(svc.0, SERVICE_CONTROL_STOP, &mut status).map_err(|e| e.to_string())?;
     }
 
     if wait {
-        let _ = wait_for_state(&svc, SERVICE_STOPPED, timeout);
+        wait_for_state(&svc, SERVICE_STOPPED, timeout)?;
     }
 
-    get_service(name)
+    get_service(name).map_err(|e| e.to_string())
 }
 
 pub fn restart_service(

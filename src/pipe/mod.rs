@@ -140,7 +140,8 @@ fn list_named_pipes() -> Result<Vec<PipeEntry>, WIN32_ERROR> {
             let name_slice =
                 unsafe { std::slice::from_raw_parts(info.file_name.as_ptr(), name_len) };
             let name = from_wide_slice(name_slice);
-            let max_inst = if info.allocation_size < 0 {
+            // NPFS stores unlimited max instances as 32-bit -1 (zero-extended to u32::MAX in i64).
+            let max_inst = if info.allocation_size < 0 || info.allocation_size == u32::MAX as i64 {
                 None
             } else {
                 Some(info.allocation_size)
