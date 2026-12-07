@@ -138,6 +138,7 @@ impl Plugin for WindowsPlugin {
 }
 
 /// Top-level parent command for a subsystem namespace; displays Nushell help listing its subcommands.
+#[allow(dead_code)]
 struct NamespaceCommand {
     name: &'static str,
     description: &'static str,
