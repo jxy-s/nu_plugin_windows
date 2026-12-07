@@ -572,6 +572,12 @@ fn nu_value_to_reg_data(
         None => match val {
             Value::String { val, .. } => Ok(RegValueData::Sz(val.clone())),
             Value::Int { val, .. } => {
+                if *val < 0 {
+                    return Err(LabeledError::new(
+                        "negative integer requires explicit --type (e.g. --type qword)",
+                    )
+                    .with_label("specify --type for negative integers", span));
+                }
                 if let Ok(dw) = u32::try_from(*val) {
                     Ok(RegValueData::Dword(dw))
                 } else {
@@ -694,6 +700,11 @@ impl SimplePluginCommand for RegRm {
                 "Recursively delete subkeys when deleting a key (requires --key).",
                 Some('r'),
             )
+            .switch(
+                "force",
+                "Allow recursive deletion of a shallow key directly under a hive root.",
+                Some('f'),
+            )
             .named(
                 "view",
                 SyntaxShape::String,
@@ -717,6 +728,7 @@ impl SimplePluginCommand for RegRm {
         let name_arg: Option<String> = call.opt(1)?;
         let delete_key_flag = call.has_flag("key")?;
         let recursive = call.has_flag("recursive")?;
+        let force = call.has_flag("force")?;
         let view = parse_view_flag(call)?;
 
         let parsed = parse_path_arg(&raw_path, path_span)?;
@@ -752,6 +764,17 @@ impl SimplePluginCommand for RegRm {
             ))
             .with_label(
                 "pass a value name or --key (-k) to delete the key",
+                path_span,
+            ));
+        }
+
+        if recursive && !force && !parsed.subkey.contains('\\') {
+            return Err(LabeledError::new(format!(
+                "refusing recursive delete of shallow key '{}' without --force (-f)",
+                parsed.display_path()
+            ))
+            .with_label(
+                "pass --force (-f) to confirm recursive deletion of a top-level hive subkey",
                 path_span,
             ));
         }
@@ -1080,5 +1103,31 @@ mod tests {
         assert!(test.eval(&format!(r"reg get {key_path} StrVal")).is_err());
 
         test.eval(&format!(r"reg rm -k -r {key_path}")).unwrap();
+    }
+
+    #[test]
+    fn reg_rm_refuses_shallow_recursive_without_force() {
+        let mut test = PluginTest::new("windows", WindowsPlugin.into()).unwrap();
+        let err = test
+            .eval(r"reg rm -k -r HKCU\Software")
+            .err()
+            .expect("shallow recursive delete without --force must fail");
+        assert!(
+            err.to_string().contains("--force"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn reg_set_rejects_negative_int_without_type() {
+        let span = nu_protocol::Span::test_data();
+        let err = super::nu_value_to_reg_data(&nu_protocol::Value::int(-1, span), None)
+            .err()
+            .expect("negative int without --type must fail");
+        assert!(
+            err.msg.contains("--type"),
+            "unexpected error: {}",
+            err.msg
+        );
     }
 }
