@@ -335,6 +335,10 @@ impl PluginCommand for EvtxTail {
         "Stream live future events from a Windows Event Log channel."
     }
 
+    fn extra_description(&self) -> &str {
+        "Prefer --limit N over `| first N` for bounded captures: Nushell plugin streams only notice downstream drop after the next event arrives, whereas --limit stops the subscription immediately."
+    }
+
     fn signature(&self) -> Signature {
         Signature::build(self.name())
             .required(

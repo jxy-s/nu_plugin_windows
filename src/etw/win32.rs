@@ -6,16 +6,26 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use nu_protocol::{Record, Signals, Span, Value, record};
-use windows::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS, FILETIME, WIN32_ERROR};
+use windows::Win32::Foundation::{
+    CloseHandle, ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS, FILETIME, HANDLE, STILL_ACTIVE,
+    WAIT_OBJECT_0, WIN32_ERROR,
+};
 use windows::Win32::System::Diagnostics::Etw::{
     CONTROLTRACE_HANDLE, CloseTrace, ControlTraceW, EVENT_CONTROL_CODE_ENABLE_PROVIDER,
-    EVENT_HEADER_FLAG_32_BIT_HEADER, EVENT_RECORD, EVENT_TRACE_CONTROL_STOP, EVENT_TRACE_LOGFILEW,
-    EVENT_TRACE_LOGFILEW_0, EVENT_TRACE_LOGFILEW_1, EVENT_TRACE_PROPERTIES,
+    EVENT_HEADER_FLAG_32_BIT_HEADER, EVENT_PROPERTY_INFO, EVENT_RECORD, EVENT_TRACE_CONTROL_STOP,
+    EVENT_TRACE_LOGFILEW, EVENT_TRACE_LOGFILEW_0, EVENT_TRACE_LOGFILEW_1, EVENT_TRACE_PROPERTIES,
     EVENT_TRACE_REAL_TIME_MODE, EnableTraceEx2, OpenTraceW, PROCESS_TRACE_MODE_EVENT_RECORD,
     PROCESS_TRACE_MODE_REAL_TIME, PROCESSTRACE_HANDLE, PROVIDER_ENUMERATION_INFO,
     PropertyParamCount, PropertyParamLength, PropertyStruct, QueryAllTracesW, StartTraceW,
     TDH_OUTTYPE_NULL, TRACE_EVENT_INFO, TdhEnumerateProviders, TdhFormatProperty,
     TdhGetEventInformation, WNODE_FLAG_TRACED_GUID,
+};
+use windows::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+};
+use windows::Win32::System::Threading::{
+    GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+    WaitForSingleObject,
 };
 use windows::core::{GUID, PCWSTR, PWSTR};
 
@@ -392,58 +402,164 @@ fn decode_tdh_properties(
     let mut prop_rec = Record::new();
     let mut fmt_buf = vec![0u16; 512];
 
-    let count = tei.TopLevelPropertyCount as usize;
+    let top_count = tei.TopLevelPropertyCount as usize;
+    let total_count = (tei.PropertyCount as usize).max(top_count);
     let props_base = tei.EventPropertyInfoArray.as_ptr();
     // Track decoded integer values by property index for `PropertyParamLength` / `PropertyParamCount`.
-    let mut prop_ints: Vec<Option<u64>> = vec![None; count];
+    let mut prop_ints: Vec<Option<u64>> = vec![None; total_count];
 
-    for i in 0..count {
+    for i in 0..top_count {
         if data_rem == 0 || data_ptr.is_null() {
             break;
         }
-        let prop = unsafe { &*props_base.add(i) };
-        if (prop.Flags.0 & PropertyStruct.0) != 0 {
+        let Some((prop_name, final_val)) = decode_property_at(
+            tei,
+            &tei_buf,
+            props_base,
+            total_count,
+            i,
+            ptr_size,
+            &mut data_ptr,
+            &mut data_rem,
+            &mut prop_ints,
+            &mut fmt_buf,
+            span,
+            0,
+        ) else {
             break;
+        };
+        insert_or_promote(&mut prop_rec, prop_name, final_val, span);
+    }
+
+    (task_name, opcode_name, prop_rec)
+}
+
+fn insert_or_promote(rec: &mut Record, name: String, val: Value, span: Span) {
+    if let Some(existing) = rec.get_mut(&name) {
+        match existing {
+            Value::List { vals, .. } => {
+                let mut v = vals.to_vec();
+                v.push(val);
+                *vals = v.into();
+            }
+            other => {
+                let prev = std::mem::replace(other, Value::nothing(span));
+                *other = Value::list(vec![prev, val], span);
+            }
         }
-        let prop_name =
-            read_tei_string(&tei_buf, prop.NameOffset).unwrap_or_else(|| format!("prop_{i}"));
-        let in_type = unsafe { prop.Anonymous1.nonStructType.InType };
-        let out_type = unsafe { prop.Anonymous1.nonStructType.OutType };
+    } else {
+        rec.insert(name, val);
+    }
+}
 
-        let elem_count: usize = if (prop.Flags.0 & PropertyParamCount.0) != 0 {
-            let idx = (unsafe { prop.Anonymous2.countPropertyIndex }) as usize;
-            prop_ints.get(idx).and_then(|v| *v).unwrap_or(0) as usize
-        } else {
-            (unsafe { prop.Anonymous2.count }) as usize
-        };
+#[allow(clippy::too_many_arguments)]
+fn decode_property_at(
+    tei: &TRACE_EVENT_INFO,
+    tei_buf: &[u8],
+    props_base: *const EVENT_PROPERTY_INFO,
+    total_count: usize,
+    idx: usize,
+    ptr_size: u32,
+    data_ptr: &mut *const u8,
+    data_rem: &mut usize,
+    prop_ints: &mut [Option<u64>],
+    fmt_buf: &mut Vec<u16>,
+    span: Span,
+    depth: usize,
+) -> Option<(String, Value)> {
+    if idx >= total_count || depth > 8 {
+        return None;
+    }
+    let prop = unsafe { &*props_base.add(idx) };
+    let prop_name =
+        read_tei_string(tei_buf, prop.NameOffset).unwrap_or_else(|| format!("prop_{idx}"));
 
-        let prop_len: u16 = if (prop.Flags.0 & PropertyParamLength.0) != 0 {
-            let idx = (unsafe { prop.Anonymous3.lengthPropertyIndex }) as usize;
-            prop_ints.get(idx).and_then(|v| *v).unwrap_or(0) as u16
-        } else {
-            unsafe { prop.Anonymous3.length }
-        };
+    let elem_count: usize = if (prop.Flags.0 & PropertyParamCount.0) != 0 {
+        let count_idx = (unsafe { prop.Anonymous2.countPropertyIndex }) as usize;
+        prop_ints.get(count_idx).and_then(|v| *v).unwrap_or(0) as usize
+    } else {
+        (unsafe { prop.Anonymous2.count }) as usize
+    };
 
-        let actual_out = if out_type == 0 {
-            TDH_OUTTYPE_NULL.0 as u16
-        } else {
-            out_type
-        };
-
-        let mut decoded_elems: Vec<Value> = Vec::with_capacity(elem_count.max(1));
-        let mut failed = false;
-        for _ in 0..elem_count.max(1) {
-            if elem_count == 0 {
-                break;
+    if (prop.Flags.0 & PropertyStruct.0) != 0 {
+        let start_idx = unsafe { prop.Anonymous1.structType.StructStartIndex } as usize;
+        let num_members = unsafe { prop.Anonymous1.structType.NumOfStructMembers } as usize;
+        let end_idx = start_idx.saturating_add(num_members).min(total_count);
+        let mut instances = Vec::with_capacity(elem_count.max(1));
+        for _ in 0..elem_count {
+            let mut srec = Record::new();
+            for m in start_idx..end_idx {
+                if *data_rem == 0 {
+                    break;
+                }
+                let (mname, mval) = decode_property_at(
+                    tei,
+                    tei_buf,
+                    props_base,
+                    total_count,
+                    m,
+                    ptr_size,
+                    data_ptr,
+                    data_rem,
+                    prop_ints,
+                    fmt_buf,
+                    span,
+                    depth + 1,
+                )?;
+                insert_or_promote(&mut srec, mname, mval, span);
             }
-            if data_rem == 0 {
-                failed = true;
-                break;
-            }
-            let data_slice = unsafe { std::slice::from_raw_parts(data_ptr, data_rem) };
-            let mut buf_size = (fmt_buf.len() * 2) as u32;
-            let mut consumed = 0u16;
-            let mut res = unsafe {
+            instances.push(Value::record(srec, span));
+        }
+        let val = if elem_count == 1 {
+            instances
+                .into_iter()
+                .next()
+                .unwrap_or_else(|| Value::record(Record::new(), span))
+        } else {
+            Value::list(instances, span)
+        };
+        return Some((prop_name, val));
+    }
+
+    let in_type = unsafe { prop.Anonymous1.nonStructType.InType };
+    let out_type = unsafe { prop.Anonymous1.nonStructType.OutType };
+    let prop_len: u16 = if (prop.Flags.0 & PropertyParamLength.0) != 0 {
+        let len_idx = (unsafe { prop.Anonymous3.lengthPropertyIndex }) as usize;
+        prop_ints.get(len_idx).and_then(|v| *v).unwrap_or(0) as u16
+    } else {
+        unsafe { prop.Anonymous3.length }
+    };
+    let actual_out = if out_type == 0 {
+        TDH_OUTTYPE_NULL.0 as u16
+    } else {
+        out_type
+    };
+
+    let mut decoded_elems: Vec<Value> = Vec::with_capacity(elem_count.max(1));
+    for _ in 0..elem_count {
+        if *data_rem == 0 {
+            return None;
+        }
+        let data_slice = unsafe { std::slice::from_raw_parts(*data_ptr, *data_rem) };
+        let mut buf_size = (fmt_buf.len() * 2) as u32;
+        let mut consumed = 0u16;
+        let mut res = unsafe {
+            TdhFormatProperty(
+                tei,
+                None,
+                ptr_size,
+                in_type,
+                actual_out,
+                prop_len,
+                data_slice,
+                &mut buf_size,
+                Some(PWSTR(fmt_buf.as_mut_ptr())),
+                &mut consumed,
+            )
+        };
+        if res == ERROR_INSUFFICIENT_BUFFER.0 {
+            fmt_buf.resize((buf_size as usize).div_ceil(2), 0);
+            res = unsafe {
                 TdhFormatProperty(
                     tei,
                     None,
@@ -457,74 +573,36 @@ fn decode_tdh_properties(
                     &mut consumed,
                 )
             };
-            if res == ERROR_INSUFFICIENT_BUFFER.0 {
-                fmt_buf.resize((buf_size as usize).div_ceil(2), 0);
-                res = unsafe {
-                    TdhFormatProperty(
-                        tei,
-                        None,
-                        ptr_size,
-                        in_type,
-                        actual_out,
-                        prop_len,
-                        data_slice,
-                        &mut buf_size,
-                        Some(PWSTR(fmt_buf.as_mut_ptr())),
-                        &mut consumed,
-                    )
-                };
-            }
-            if res != ERROR_SUCCESS.0 {
-                failed = true;
-                break;
-            }
-
-            let raw_str = from_wide_slice(&fmt_buf).trim().to_string();
-            let nu_val = tdh_string_to_nu_value(in_type, &raw_str, span);
-            if elem_count == 1 {
-                if let Value::Int { val: n, .. } = &nu_val {
-                    prop_ints[i] = Some(*n as u64);
-                } else if let Ok(u) = raw_str.parse::<u64>() {
-                    prop_ints[i] = Some(u);
-                }
-            }
-            decoded_elems.push(nu_val);
-
-            let step = (consumed as usize).min(data_rem);
-            data_ptr = unsafe { data_ptr.add(step) };
-            data_rem -= step;
         }
-        if failed {
-            break;
+        if res != ERROR_SUCCESS.0 {
+            return None;
         }
 
-        let final_val = if elem_count > 1 || elem_count == 0 {
-            Value::list(decoded_elems, span)
-        } else {
-            decoded_elems
-                .into_iter()
-                .next()
-                .unwrap_or_else(|| Value::nothing(span))
-        };
-
-        if let Some(existing) = prop_rec.get_mut(&prop_name) {
-            match existing {
-                Value::List { vals, .. } => {
-                    let mut v = vals.to_vec();
-                    v.push(final_val);
-                    *vals = v.into();
-                }
-                other => {
-                    let prev = std::mem::replace(other, Value::nothing(span));
-                    *other = Value::list(vec![prev, final_val], span);
-                }
+        let raw_str = from_wide_slice(fmt_buf).trim().to_string();
+        let nu_val = tdh_string_to_nu_value(in_type, &raw_str, span);
+        if elem_count == 1 {
+            if let Value::Int { val: n, .. } = &nu_val {
+                prop_ints[idx] = Some(*n as u64);
+            } else if let Ok(u) = raw_str.parse::<u64>() {
+                prop_ints[idx] = Some(u);
             }
-        } else {
-            prop_rec.insert(prop_name, final_val);
         }
+        decoded_elems.push(nu_val);
+
+        let step = (consumed as usize).min(*data_rem);
+        *data_ptr = unsafe { (*data_ptr).add(step) };
+        *data_rem -= step;
     }
 
-    (task_name, opcode_name, prop_rec)
+    let final_val = if elem_count == 1 {
+        decoded_elems
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| Value::nothing(span))
+    } else {
+        Value::list(decoded_elems, span)
+    };
+    Some((prop_name, final_val))
 }
 
 fn tdh_string_to_nu_value(in_type: u16, s: &str, span: Span) -> Value {
@@ -573,12 +651,114 @@ pub struct EtwTraceIter {
     signals: Signals,
 }
 
+const PLUGIN_ETW_SESSION_PREFIX: &str = "nu_plugin_windows_etw_";
+
+fn parse_plugin_session_pid(name: &str) -> Option<u32> {
+    let rest = name.strip_prefix(PLUGIN_ETW_SESSION_PREFIX)?;
+    let (pid_str, _seq) = rest.split_once('_')?;
+    pid_str.parse::<u32>().ok()
+}
+
+fn is_process_alive(pid: u32) -> bool {
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) };
+    let Ok(handle) = handle else {
+        return false;
+    };
+    let mut exit_code = 0u32;
+    let alive = unsafe { GetExitCodeProcess(handle, &mut exit_code).is_ok() }
+        && exit_code == STILL_ACTIVE.0 as u32;
+    unsafe {
+        let _ = CloseHandle(handle);
+    }
+    alive
+}
+
+fn sweep_stale_plugin_sessions() {
+    let self_pid = std::process::id();
+    let Ok(sessions) = list_sessions() else {
+        return;
+    };
+    for s in sessions {
+        if let Some(pid) = parse_plugin_session_pid(&s.name)
+            && pid != self_pid
+            && !is_process_alive(pid)
+        {
+            stop_session_by_name(&s.name, CONTROLTRACE_HANDLE::default());
+        }
+    }
+}
+
+fn current_parent_pid() -> Option<u32> {
+    let self_pid = std::process::id();
+    let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }.ok()?;
+    let mut entry = PROCESSENTRY32W {
+        dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+        ..Default::default()
+    };
+    let mut ppid = None;
+    if unsafe { Process32FirstW(snap, &mut entry) }.is_ok() {
+        loop {
+            if entry.th32ProcessID == self_pid {
+                ppid = Some(entry.th32ParentProcessID);
+                break;
+            }
+            if unsafe { Process32NextW(snap, &mut entry) }.is_err() {
+                break;
+            }
+        }
+    }
+    unsafe {
+        let _ = CloseHandle(snap);
+    }
+    ppid
+}
+
+fn spawn_parent_watchdog(
+    stop: Arc<AtomicBool>,
+    session_name: String,
+    session_handle: u64,
+    trace_handle: u64,
+) {
+    let Some(ppid) = current_parent_pid() else {
+        return;
+    };
+    let Ok(parent) = (unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, ppid) }) else {
+        return;
+    };
+    let parent_raw = parent.0 as usize;
+    let _ = thread::Builder::new()
+        .name("etw-parent-watchdog".into())
+        .spawn(move || {
+            let parent_handle = HANDLE(parent_raw as *mut c_void);
+            while !stop.load(Ordering::Relaxed) {
+                let wait = unsafe { WaitForSingleObject(parent_handle, 500) };
+                if wait == WAIT_OBJECT_0 {
+                    stop.store(true, Ordering::SeqCst);
+                    unsafe {
+                        let _ = CloseTrace(PROCESSTRACE_HANDLE { Value: trace_handle });
+                    }
+                    stop_session_by_name(
+                        &session_name,
+                        CONTROLTRACE_HANDLE {
+                            Value: session_handle,
+                        },
+                    );
+                    break;
+                }
+            }
+            unsafe {
+                let _ = CloseHandle(parent_handle);
+            }
+        });
+}
+
 impl EtwTraceIter {
     pub fn start(opts: TraceOptions, signals: Signals) -> Result<Self, WIN32_ERROR> {
+        sweep_stale_plugin_sessions();
         static COUNTER: AtomicU64 = AtomicU64::new(0);
         let session_name = opts.session_name.unwrap_or_else(|| {
             let id = COUNTER.fetch_add(1, Ordering::Relaxed);
-            format!("nu_plugin_windows_etw_{}_{id}", std::process::id())
+            format!("{PLUGIN_ETW_SESSION_PREFIX}{}_{id}", std::process::id())
         });
         if opts.replace_session {
             stop_session_by_name(&session_name, CONTROLTRACE_HANDLE::default());
@@ -679,6 +859,13 @@ impl EtwTraceIter {
             }
         });
 
+        spawn_parent_watchdog(
+            stop.clone(),
+            session_name.clone(),
+            session_handle.Value,
+            trace_handle.Value,
+        );
+
         Ok(Self {
             session_name,
             session_handle,
@@ -774,5 +961,20 @@ mod tests {
         assert_eq!(format_guid(&g), s);
         assert!(parse_guid("not-a-guid").is_err());
         assert!(parse_guid("00000000-0000-0000-éé-000000000000").is_err());
+    }
+
+    #[test]
+    fn parses_plugin_session_pid() {
+        assert_eq!(parse_plugin_session_pid("nu_plugin_windows_etw_1234_0"), Some(1234));
+        assert_eq!(parse_plugin_session_pid("EventLog-System"), None);
+        assert_eq!(parse_plugin_session_pid("nu_plugin_windows_etw_bad_0"), None);
+    }
+
+    #[test]
+    fn tdh_scalar_type_conversion() {
+        let span = Span::test_data();
+        assert_eq!(tdh_string_to_nu_value(8, "42", span).as_int().unwrap(), 42);
+        assert_eq!(tdh_string_to_nu_value(13, "true", span).as_bool().unwrap(), true);
+        assert_eq!(tdh_string_to_nu_value(1, "hello", span).as_str().unwrap(), "hello");
     }
 }

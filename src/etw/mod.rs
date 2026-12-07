@@ -212,6 +212,10 @@ impl PluginCommand for EtwTrace {
         "Stream live ETW events from a provider (by name or GUID) into a Nushell pipeline."
     }
 
+    fn extra_description(&self) -> &str {
+        "Prefer --limit N over `| first N` for bounded captures: Nushell plugin streams only notice downstream drop after the next event arrives, whereas --limit stops and tears down the ETW session immediately."
+    }
+
     fn signature(&self) -> Signature {
         Signature::build(self.name())
             .required(
