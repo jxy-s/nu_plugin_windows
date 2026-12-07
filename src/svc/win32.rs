@@ -3,25 +3,23 @@ use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_MORE_DATA};
 use windows::Win32::System::Services::{
-    CloseServiceHandle, ControlService, ENUM_SERVICE_STATUS_PROCESSW, ENUM_SERVICE_TYPE,
-    EnumServicesStatusExW, OpenSCManagerW, OpenServiceW, QUERY_SERVICE_CONFIGW,
+    CloseServiceHandle, ControlService, ENUM_SERVICE_STATE, ENUM_SERVICE_STATUS_PROCESSW,
+    ENUM_SERVICE_TYPE, EnumServicesStatusExW, OpenSCManagerW, OpenServiceW, QUERY_SERVICE_CONFIGW,
     QueryServiceConfig2W, QueryServiceConfigW, QueryServiceStatusEx, SC_ENUM_PROCESS_INFO,
     SC_HANDLE, SC_MANAGER_CONNECT, SC_MANAGER_ENUMERATE_SERVICE, SC_STATUS_PROCESS_INFO,
-    SERVICE_ACCEPT_HARDWAREPROFILECHANGE, SERVICE_ACCEPT_NETBINDCHANGE,
-    SERVICE_ACCEPT_PARAMCHANGE, SERVICE_ACCEPT_PAUSE_CONTINUE, SERVICE_ACCEPT_POWEREVENT,
-    SERVICE_ACCEPT_PRESHUTDOWN, SERVICE_ACCEPT_SESSIONCHANGE, SERVICE_ACCEPT_SHUTDOWN,
-    SERVICE_ACCEPT_STOP, SERVICE_ACTIVE, SERVICE_AUTO_START, SERVICE_BOOT_START,
-    SERVICE_CONFIG_DELAYED_AUTO_START_INFO, SERVICE_CONFIG_DESCRIPTION, SERVICE_CONTINUE_PENDING,
-    SERVICE_CONTROL_STOP, SERVICE_DELAYED_AUTO_START_INFO, SERVICE_DEMAND_START,
-    SERVICE_DESCRIPTIONW, SERVICE_DISABLED, SERVICE_DRIVER, ENUM_SERVICE_STATE,
-    SERVICE_ERROR_CRITICAL, SERVICE_ERROR_IGNORE, SERVICE_ERROR_NORMAL, SERVICE_ERROR_SEVERE,
-    SERVICE_FILE_SYSTEM_DRIVER, SERVICE_INACTIVE,
-    SERVICE_KERNEL_DRIVER, SERVICE_PAUSE_PENDING, SERVICE_PAUSED, SERVICE_QUERY_CONFIG,
-    SERVICE_QUERY_STATUS, SERVICE_RUNNING, SERVICE_START, SERVICE_START_PENDING,
-    SERVICE_START_TYPE, SERVICE_STATE_ALL, SERVICE_STATUS, SERVICE_STATUS_CURRENT_STATE,
-    SERVICE_STATUS_PROCESS, SERVICE_STOP, SERVICE_STOP_PENDING, SERVICE_STOPPED,
-    SERVICE_SYSTEM_START, SERVICE_WIN32, SERVICE_WIN32_OWN_PROCESS, SERVICE_WIN32_SHARE_PROCESS,
-    StartServiceW,
+    SERVICE_ACCEPT_HARDWAREPROFILECHANGE, SERVICE_ACCEPT_NETBINDCHANGE, SERVICE_ACCEPT_PARAMCHANGE,
+    SERVICE_ACCEPT_PAUSE_CONTINUE, SERVICE_ACCEPT_POWEREVENT, SERVICE_ACCEPT_PRESHUTDOWN,
+    SERVICE_ACCEPT_SESSIONCHANGE, SERVICE_ACCEPT_SHUTDOWN, SERVICE_ACCEPT_STOP, SERVICE_ACTIVE,
+    SERVICE_AUTO_START, SERVICE_BOOT_START, SERVICE_CONFIG_DELAYED_AUTO_START_INFO,
+    SERVICE_CONFIG_DESCRIPTION, SERVICE_CONTINUE_PENDING, SERVICE_CONTROL_STOP,
+    SERVICE_DELAYED_AUTO_START_INFO, SERVICE_DEMAND_START, SERVICE_DESCRIPTIONW, SERVICE_DISABLED,
+    SERVICE_DRIVER, SERVICE_ERROR_CRITICAL, SERVICE_ERROR_IGNORE, SERVICE_ERROR_NORMAL,
+    SERVICE_ERROR_SEVERE, SERVICE_FILE_SYSTEM_DRIVER, SERVICE_INACTIVE, SERVICE_KERNEL_DRIVER,
+    SERVICE_PAUSE_PENDING, SERVICE_PAUSED, SERVICE_QUERY_CONFIG, SERVICE_QUERY_STATUS,
+    SERVICE_RUNNING, SERVICE_START, SERVICE_START_PENDING, SERVICE_START_TYPE, SERVICE_STATE_ALL,
+    SERVICE_STATUS, SERVICE_STATUS_CURRENT_STATE, SERVICE_STATUS_PROCESS, SERVICE_STOP,
+    SERVICE_STOP_PENDING, SERVICE_STOPPED, SERVICE_SYSTEM_START, SERVICE_WIN32,
+    SERVICE_WIN32_OWN_PROCESS, SERVICE_WIN32_SHARE_PROCESS, StartServiceW,
 };
 use windows::core::{PCWSTR, PWSTR, Result};
 
@@ -235,7 +233,10 @@ fn controls_accepted_list(mask: u32) -> Vec<&'static str> {
         (SERVICE_ACCEPT_SHUTDOWN, "shutdown"),
         (SERVICE_ACCEPT_PARAMCHANGE, "param_change"),
         (SERVICE_ACCEPT_NETBINDCHANGE, "netbind_change"),
-        (SERVICE_ACCEPT_HARDWAREPROFILECHANGE, "hardware_profile_change"),
+        (
+            SERVICE_ACCEPT_HARDWAREPROFILECHANGE,
+            "hardware_profile_change",
+        ),
         (SERVICE_ACCEPT_POWEREVENT, "power_event"),
         (SERVICE_ACCEPT_SESSIONCHANGE, "session_change"),
         (SERVICE_ACCEPT_PRESHUTDOWN, "preshutdown"),
@@ -289,9 +290,8 @@ fn query_config(svc: &ScHandle) -> Result<RawConfig> {
 
 fn query_description(svc: &ScHandle) -> Option<String> {
     let mut needed = 0u32;
-    let first = unsafe {
-        QueryServiceConfig2W(svc.0, SERVICE_CONFIG_DESCRIPTION, None, &mut needed)
-    };
+    let first =
+        unsafe { QueryServiceConfig2W(svc.0, SERVICE_CONFIG_DESCRIPTION, None, &mut needed) };
     if let Err(err) = first {
         if err.code() != ERROR_INSUFFICIENT_BUFFER.to_hresult() {
             return None;
@@ -334,12 +334,7 @@ fn query_status_process(svc: &ScHandle) -> Result<SERVICE_STATUS_PROCESS> {
     let mut needed = 0u32;
     let mut buf = vec![0u8; std::mem::size_of::<SERVICE_STATUS_PROCESS>()];
     unsafe {
-        QueryServiceStatusEx(
-            svc.0,
-            SC_STATUS_PROCESS_INFO,
-            Some(&mut buf),
-            &mut needed,
-        )?;
+        QueryServiceStatusEx(svc.0, SC_STATUS_PROCESS_INFO, Some(&mut buf), &mut needed)?;
     }
     let status = unsafe { *buf.as_ptr().cast::<SERVICE_STATUS_PROCESS>() };
     Ok(status)
@@ -528,27 +523,26 @@ pub fn get_service(name: &str) -> Result<ServiceDetail> {
         Some(status.dwProcessId)
     };
 
-    let (display_name, start_type, error_control, binary_path, account, load_order_group, dependencies) =
-        match cfg {
-            Some(c) => (
-                c.display_name.unwrap_or_else(|| name.to_string()),
-                Some(c.start_type),
-                Some(c.error_control),
-                c.binary_path,
-                c.account,
-                c.load_order_group,
-                c.dependencies,
-            ),
-            None => (
-                name.to_string(),
-                None,
-                None,
-                None,
-                None,
-                None,
-                Vec::new(),
-            ),
-        };
+    let (
+        display_name,
+        start_type,
+        error_control,
+        binary_path,
+        account,
+        load_order_group,
+        dependencies,
+    ) = match cfg {
+        Some(c) => (
+            c.display_name.unwrap_or_else(|| name.to_string()),
+            Some(c.start_type),
+            Some(c.error_control),
+            c.binary_path,
+            c.account,
+            c.load_order_group,
+            c.dependencies,
+        ),
+        None => (name.to_string(), None, None, None, None, None, Vec::new()),
+    };
 
     Ok(ServiceDetail {
         name: name.to_string(),

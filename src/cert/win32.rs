@@ -8,10 +8,10 @@ use windows::Win32::Security::Cryptography::{
     CERT_NAME_SIMPLE_DISPLAY_TYPE, CERT_NCRYPT_KEY_HANDLE_PROP_ID, CERT_OPEN_STORE_FLAGS,
     CERT_SHA1_HASH_PROP_ID, CERT_SHA256_HASH_PROP_ID, CERT_STORE_OPEN_EXISTING_FLAG,
     CERT_STORE_PROV_SYSTEM_W, CERT_STORE_READONLY_FLAG, CERT_SYSTEM_STORE_CURRENT_USER_ID,
-    CERT_SYSTEM_STORE_FLAGS,
-    CERT_SYSTEM_STORE_LOCAL_MACHINE_ID, CERT_SYSTEM_STORE_LOCATION_SHIFT, CertCloseStore,
-    CertEnumCertificatesInStore, CertEnumSystemStore, CertGetCertificateContextProperty,
-    CertGetNameStringW, CertOpenStore, HCERTSTORE, PKCS_7_ASN_ENCODING, X509_ASN_ENCODING,
+    CERT_SYSTEM_STORE_FLAGS, CERT_SYSTEM_STORE_LOCAL_MACHINE_ID, CERT_SYSTEM_STORE_LOCATION_SHIFT,
+    CertCloseStore, CertEnumCertificatesInStore, CertEnumSystemStore,
+    CertGetCertificateContextProperty, CertGetNameStringW, CertOpenStore, HCERTSTORE,
+    PKCS_7_ASN_ENCODING, X509_ASN_ENCODING,
 };
 use windows::core::{BOOL, PCWSTR};
 
@@ -36,7 +36,9 @@ impl StoreLocation {
 
     fn flag(self) -> u32 {
         match self {
-            Self::CurrentUser => CERT_SYSTEM_STORE_CURRENT_USER_ID << CERT_SYSTEM_STORE_LOCATION_SHIFT,
+            Self::CurrentUser => {
+                CERT_SYSTEM_STORE_CURRENT_USER_ID << CERT_SYSTEM_STORE_LOCATION_SHIFT
+            }
             Self::LocalMachine => {
                 CERT_SYSTEM_STORE_LOCAL_MACHINE_ID << CERT_SYSTEM_STORE_LOCATION_SHIFT
             }
@@ -76,8 +78,9 @@ pub struct CertInfo {
 
 fn open_system_store(store: &str, location: StoreLocation) -> Result<CertStoreGuard, WIN32_ERROR> {
     let wide = to_wide(store);
-    let flags =
-        CERT_OPEN_STORE_FLAGS(location.flag()) | CERT_STORE_READONLY_FLAG | CERT_STORE_OPEN_EXISTING_FLAG;
+    let flags = CERT_OPEN_STORE_FLAGS(location.flag())
+        | CERT_STORE_READONLY_FLAG
+        | CERT_STORE_OPEN_EXISTING_FLAG;
     let handle = unsafe {
         CertOpenStore(
             CERT_STORE_PROV_SYSTEM_W,
@@ -253,7 +256,11 @@ pub fn list_system_stores(location: StoreLocation) -> Result<Vec<String>, WIN32_
         pv_arg: *mut c_void,
     ) -> BOOL {
         if !pv_system_store.is_null() && !pv_arg.is_null() {
-            let name = unsafe { PCWSTR(pv_system_store.cast::<u16>()).to_string().unwrap_or_default() };
+            let name = unsafe {
+                PCWSTR(pv_system_store.cast::<u16>())
+                    .to_string()
+                    .unwrap_or_default()
+            };
             if !name.is_empty() {
                 let vec = unsafe { &mut *pv_arg.cast::<Vec<String>>() };
                 vec.push(name);

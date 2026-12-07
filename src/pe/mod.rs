@@ -149,7 +149,11 @@ impl SimplePluginCommand for PeHeaders {
 
     fn signature(&self) -> Signature {
         Signature::build(SimplePluginCommand::name(self))
-            .optional("path", SyntaxShape::Filepath, "Path to PE binary (or pipe binary data).")
+            .optional(
+                "path",
+                SyntaxShape::Filepath,
+                "Path to PE binary (or pipe binary data).",
+            )
             .input_output_types(vec![
                 (Type::Nothing, Type::record()),
                 (Type::Binary, Type::record()),
@@ -188,7 +192,11 @@ impl SimplePluginCommand for PeSections {
 
     fn signature(&self) -> Signature {
         Signature::build(SimplePluginCommand::name(self))
-            .optional("path", SyntaxShape::Filepath, "Path to PE binary (or pipe binary data).")
+            .optional(
+                "path",
+                SyntaxShape::Filepath,
+                "Path to PE binary (or pipe binary data).",
+            )
             .input_output_types(vec![
                 (Type::Nothing, Type::table()),
                 (Type::Binary, Type::table()),
@@ -227,7 +235,11 @@ impl SimplePluginCommand for PeImports {
 
     fn signature(&self) -> Signature {
         Signature::build(SimplePluginCommand::name(self))
-            .optional("path", SyntaxShape::Filepath, "Path to PE binary (or pipe binary data).")
+            .optional(
+                "path",
+                SyntaxShape::Filepath,
+                "Path to PE binary (or pipe binary data).",
+            )
             .input_output_types(vec![
                 (Type::Nothing, Type::table()),
                 (Type::Binary, Type::table()),
@@ -266,7 +278,11 @@ impl SimplePluginCommand for PeExports {
 
     fn signature(&self) -> Signature {
         Signature::build(SimplePluginCommand::name(self))
-            .optional("path", SyntaxShape::Filepath, "Path to PE binary (or pipe binary data).")
+            .optional(
+                "path",
+                SyntaxShape::Filepath,
+                "Path to PE binary (or pipe binary data).",
+            )
             .input_output_types(vec![
                 (Type::Nothing, Type::table()),
                 (Type::Binary, Type::table()),
@@ -305,7 +321,11 @@ impl SimplePluginCommand for PeSig {
 
     fn signature(&self) -> Signature {
         Signature::build(SimplePluginCommand::name(self))
-            .required("path", SyntaxShape::Filepath, "Path to the binary to verify.")
+            .required(
+                "path",
+                SyntaxShape::Filepath,
+                "Path to the binary to verify.",
+            )
             .input_output_type(Type::Nothing, Type::record())
             .category(Category::System)
     }
@@ -443,8 +463,17 @@ impl SimplePluginCommand for PeStrings {
 
     fn signature(&self) -> Signature {
         Signature::build(SimplePluginCommand::name(self))
-            .optional("path", SyntaxShape::Filepath, "Path to binary (or pipe binary data).")
-            .named("min", SyntaxShape::Int, "Minimum string length in characters (default: 5).", Some('m'))
+            .optional(
+                "path",
+                SyntaxShape::Filepath,
+                "Path to binary (or pipe binary data).",
+            )
+            .named(
+                "min",
+                SyntaxShape::Int,
+                "Minimum string length in characters (default: 5).",
+                Some('m'),
+            )
             .named(
                 "encoding",
                 SyntaxShape::String,
@@ -532,7 +561,9 @@ impl SimplePluginCommand for PeStrings {
                         .with_label("unknown section", span)
                 })?;
             let start = (sec.raw_offset as usize).min(raw_bytes.len());
-            let end = start.saturating_add(sec.raw_size as usize).min(raw_bytes.len());
+            let end = start
+                .saturating_add(sec.raw_size as usize)
+                .min(raw_bytes.len());
             (&raw_bytes[start..end], start)
         } else {
             (&raw_bytes, 0)
@@ -612,6 +643,14 @@ mod tests {
             .unwrap();
         let sig_rec = sig.as_record().unwrap();
         assert!(sig_rec.get("valid").unwrap().as_bool().unwrap());
+
+        let cmd_sig = test
+            .eval(r"pe sig C:\Windows\System32\cmd.exe")
+            .unwrap()
+            .into_value(nu_protocol::Span::test_data())
+            .unwrap();
+        let cmd_rec = cmd_sig.as_record().unwrap();
+        assert!(cmd_rec.get("valid").unwrap().as_bool().unwrap());
 
         let strs = test
             .eval(r"pe strings C:\Windows\System32\ntdll.dll -s .rdata -m 12")

@@ -2,8 +2,8 @@ use std::ffi::c_void;
 
 use nu_protocol::{Span, Value, record};
 use windows::Win32::Foundation::{
-    CERT_E_CHAINING, CERT_E_EXPIRED, CERT_E_REVOKED, CERT_E_UNTRUSTEDROOT, CloseHandle,
-    CRYPT_E_SECURITY_SETTINGS, FILETIME, GENERIC_READ, HANDLE, TRUST_E_BAD_DIGEST,
+    CERT_E_CHAINING, CERT_E_EXPIRED, CERT_E_REVOKED, CERT_E_UNTRUSTEDROOT,
+    CRYPT_E_SECURITY_SETTINGS, CloseHandle, FILETIME, GENERIC_READ, HANDLE, TRUST_E_BAD_DIGEST,
     TRUST_E_EXPLICIT_DISTRUST, TRUST_E_NOSIGNATURE, TRUST_E_SUBJECT_NOT_TRUSTED,
 };
 use windows::Win32::Security::Cryptography::Catalog::{
@@ -172,13 +172,7 @@ fn verify_catalog(path_wide: &[u16]) -> Option<(i32, String)> {
     let mut cat_admin = 0isize;
     let sha256 = to_wide("SHA256");
     let ok = unsafe {
-        CryptCATAdminAcquireContext2(
-            &mut cat_admin,
-            None,
-            PCWSTR(sha256.as_ptr()),
-            None,
-            Some(0),
-        )
+        CryptCATAdminAcquireContext2(&mut cat_admin, None, PCWSTR(sha256.as_ptr()), None, Some(0))
     };
     if ok.is_err() {
         return None;

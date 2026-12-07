@@ -27,9 +27,8 @@ impl Drop for LoadedModule {
 
 fn load_datafile_module(name: &str) -> Option<LoadedModule> {
     let wide = to_wide(name);
-    let handle = unsafe {
-        LoadLibraryExW(PCWSTR(wide.as_ptr()), None, LOAD_LIBRARY_AS_DATAFILE).ok()?
-    };
+    let handle =
+        unsafe { LoadLibraryExW(PCWSTR(wide.as_ptr()), None, LOAD_LIBRARY_AS_DATAFILE).ok()? };
     Some(LoadedModule(handle))
 }
 
@@ -51,7 +50,11 @@ pub fn ntstatus_to_win32(status: u32) -> Option<u32> {
     }
 }
 
-fn format_message(flags: windows::Win32::System::Diagnostics::Debug::FORMAT_MESSAGE_OPTIONS, source: Option<*const c_void>, code: u32) -> Option<String> {
+fn format_message(
+    flags: windows::Win32::System::Diagnostics::Debug::FORMAT_MESSAGE_OPTIONS,
+    source: Option<*const c_void>,
+    code: u32,
+) -> Option<String> {
     let mut buf = vec![0u16; 4096];
     let len = unsafe {
         FormatMessageW(
@@ -144,8 +147,7 @@ pub fn parse_code_str(raw: &str) -> Result<u32, String> {
     }
 
     if let Some(hex) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
-        return u32::from_str_radix(hex, 16)
-            .map_err(|_| format!("invalid hex error code '{raw}'"));
+        return u32::from_str_radix(hex, 16).map_err(|_| format!("invalid hex error code '{raw}'"));
     }
 
     if let Some(rest) = s.strip_prefix('-') {
@@ -495,6 +497,7 @@ mod tests {
         assert_eq!(parse_code_str("5").unwrap(), 5);
         assert_eq!(parse_code_str("0xC0000022").unwrap(), 0xC000_0022);
         assert_eq!(parse_code_str("0x8007_0005").unwrap(), 0x8007_0005);
+        assert_eq!(parse_code_str("80070005").unwrap(), 0x8007_0005);
         assert_eq!(parse_code_str("C0000022").unwrap(), 0xC000_0022);
         assert_eq!(parse_code_str("-1073741790").unwrap(), 0xC000_0022);
         assert_eq!(parse_code_str("-2147024891").unwrap(), 0x8007_0005);
@@ -512,10 +515,19 @@ mod tests {
         assert_eq!(nt.win32_equiv, Some(5));
         assert!(nt.message.is_some());
 
+        let overflow = decode_auto(0x8000_0005, None);
+        assert_eq!(overflow.kind, ErrorKind::NtStatus);
+        assert!(overflow.message.unwrap().contains("Buffer Overflow"));
+
         let hr = decode_auto(0x8007_0005, None);
         assert_eq!(hr.kind, ErrorKind::HResult);
         assert_eq!(hr.facility, Some(7));
         assert_eq!(hr.win32_equiv, Some(5));
         assert!(hr.message.is_some());
+
+        let winhttp_hr = decode_auto(0x8007_2EE2, None);
+        assert_eq!(winhttp_hr.kind, ErrorKind::HResult);
+        assert_eq!(winhttp_hr.source.as_deref(), Some("winhttp.dll"));
+        assert!(winhttp_hr.message.is_some());
     }
 }

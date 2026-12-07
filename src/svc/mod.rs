@@ -119,8 +119,10 @@ fn detail_to_value(d: ServiceDetail, span: Span) -> Value {
 fn parse_timeout(call: &EvaluatedCall, span: Span) -> Result<Duration, LabeledError> {
     match call.get_flag::<i64>("timeout")? {
         Some(secs) if secs > 0 => Ok(Duration::from_secs(secs as u64)),
-        Some(_) => Err(LabeledError::new("--timeout must be a positive number of seconds")
-            .with_label("invalid timeout", span)),
+        Some(_) => Err(
+            LabeledError::new("--timeout must be a positive number of seconds")
+                .with_label("invalid timeout", span),
+        ),
         None => Ok(Duration::from_secs(30)),
     }
 }
@@ -144,7 +146,11 @@ impl SimplePluginCommand for SvcLs {
 
     fn signature(&self) -> Signature {
         Signature::build(SimplePluginCommand::name(self))
-            .switch("drivers", "List kernel and filesystem drivers only.", Some('d'))
+            .switch(
+                "drivers",
+                "List kernel and filesystem drivers only.",
+                Some('d'),
+            )
             .switch("all", "List both Win32 services and drivers.", Some('a'))
             .named(
                 "state",
@@ -247,7 +253,11 @@ impl SimplePluginCommand for SvcGet {
 
     fn signature(&self) -> Signature {
         Signature::build(SimplePluginCommand::name(self))
-            .required("name", SyntaxShape::String, "Service name (e.g. WinRM, Spooler, EventLog).")
+            .required(
+                "name",
+                SyntaxShape::String,
+                "Service name (e.g. WinRM, Spooler, EventLog).",
+            )
             .input_output_type(Type::Nothing, Type::record())
             .category(Category::System)
     }
@@ -310,7 +320,11 @@ impl SimplePluginCommand for SvcStart {
                 "Optional arguments passed to the service.",
                 None,
             )
-            .switch("wait", "Wait until the service reaches the 'running' state.", Some('w'))
+            .switch(
+                "wait",
+                "Wait until the service reaches the 'running' state.",
+                Some('w'),
+            )
             .named(
                 "timeout",
                 SyntaxShape::Int,
@@ -378,7 +392,11 @@ impl SimplePluginCommand for SvcStop {
     fn signature(&self) -> Signature {
         Signature::build(SimplePluginCommand::name(self))
             .required("name", SyntaxShape::String, "Service name to stop.")
-            .switch("wait", "Wait until the service reaches the 'stopped' state.", Some('w'))
+            .switch(
+                "wait",
+                "Wait until the service reaches the 'stopped' state.",
+                Some('w'),
+            )
             .named(
                 "timeout",
                 SyntaxShape::Int,

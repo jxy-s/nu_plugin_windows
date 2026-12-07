@@ -83,8 +83,9 @@ fn build_xpath(call: &EvaluatedCall, span: Span) -> Result<String, LabeledError>
 
     if let Some(id) = id {
         if id < 0 {
-            return Err(LabeledError::new("--id must be non-negative")
-                .with_label("invalid event id", span));
+            return Err(
+                LabeledError::new("--id must be non-negative").with_label("invalid event id", span)
+            );
         }
         clauses.push(format!("EventID={id}"));
     }
@@ -196,7 +197,12 @@ impl PluginCommand for EvtxQuery {
                 "Channel name (e.g. System, Application) or path to an .evtx file.",
             )
             .switch("file", "Treat source as an .evtx file path.", Some('f'))
-            .named("xpath", SyntaxShape::String, "Raw XPath query filter (default: '*').", Some('x'))
+            .named(
+                "xpath",
+                SyntaxShape::String,
+                "Raw XPath query filter (default: '*').",
+                Some('x'),
+            )
             .named("id", SyntaxShape::Int, "Filter by EventID.", None)
             .named(
                 "level",
@@ -204,10 +210,28 @@ impl PluginCommand for EvtxQuery {
                 "Filter by level (critical, error, warning, info, verbose).",
                 None,
             )
-            .named("provider", SyntaxShape::String, "Filter by Provider name.", None)
-            .named("limit", SyntaxShape::Int, "Maximum number of events to return.", Some('n'))
-            .switch("oldest", "Read oldest events first (default is newest first).", None)
-            .switch("no-message", "Skip EvtFormatMessage rendering for maximum speed.", None)
+            .named(
+                "provider",
+                SyntaxShape::String,
+                "Filter by Provider name.",
+                None,
+            )
+            .named(
+                "limit",
+                SyntaxShape::Int,
+                "Maximum number of events to return.",
+                Some('n'),
+            )
+            .switch(
+                "oldest",
+                "Read oldest events first (default is newest first).",
+                None,
+            )
+            .switch(
+                "no-message",
+                "Skip EvtFormatMessage rendering for maximum speed.",
+                None,
+            )
             .switch("raw-xml", "Include the raw event XML string column.", None)
             .input_output_type(Type::Nothing, Type::table())
             .category(Category::System)
@@ -263,9 +287,14 @@ impl PluginCommand for EvtxQuery {
             span,
         };
 
-        let iter = EvtQueryIter::open(&source, &xpath, opts, signals.clone(), None).map_err(|e| {
-            win32_error(&e, format!("failed to query event log '{source}'"), source_span)
-        })?;
+        let iter =
+            EvtQueryIter::open(&source, &xpath, opts, signals.clone(), None).map_err(|e| {
+                win32_error(
+                    &e,
+                    format!("failed to query event log '{source}'"),
+                    source_span,
+                )
+            })?;
 
         Ok(PipelineData::ListStream(
             ListStream::new(iter, span, signals),
@@ -308,8 +337,17 @@ impl PluginCommand for EvtxTail {
 
     fn signature(&self) -> Signature {
         Signature::build(self.name())
-            .required("channel", SyntaxShape::String, "Live channel name (e.g. System, Application).")
-            .named("xpath", SyntaxShape::String, "Raw XPath query filter (default: '*').", Some('x'))
+            .required(
+                "channel",
+                SyntaxShape::String,
+                "Live channel name (e.g. System, Application).",
+            )
+            .named(
+                "xpath",
+                SyntaxShape::String,
+                "Raw XPath query filter (default: '*').",
+                Some('x'),
+            )
             .named("id", SyntaxShape::Int, "Filter by EventID.", None)
             .named(
                 "level",
@@ -317,7 +355,12 @@ impl PluginCommand for EvtxTail {
                 "Filter by level (critical, error, warning, info, verbose).",
                 None,
             )
-            .named("provider", SyntaxShape::String, "Filter by Provider name.", None)
+            .named(
+                "provider",
+                SyntaxShape::String,
+                "Filter by Provider name.",
+                None,
+            )
             .switch("no-message", "Skip EvtFormatMessage rendering.", None)
             .switch("raw-xml", "Include the raw event XML string column.", None)
             .input_output_type(Type::Nothing, Type::table())
@@ -396,8 +439,16 @@ impl PluginCommand for FromEvtx {
 
     fn signature(&self) -> Signature {
         Signature::build(self.name())
-            .switch("oldest", "Read oldest events first (default is newest first).", None)
-            .switch("no-message", "Skip EvtFormatMessage rendering for maximum speed.", None)
+            .switch(
+                "oldest",
+                "Read oldest events first (default is newest first).",
+                None,
+            )
+            .switch(
+                "no-message",
+                "Skip EvtFormatMessage rendering for maximum speed.",
+                None,
+            )
             .switch("raw-xml", "Include the raw event XML string column.", None)
             .input_output_type(Type::Binary, Type::table())
             .category(Category::Formats)

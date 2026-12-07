@@ -10,11 +10,12 @@ use windows::Win32::Security::Authorization::{
     SE_SERVICE,
 };
 use windows::Win32::Security::{
-    ACCESS_ALLOWED_ACE, ACCESS_DENIED_ACE, ACE_HEADER, ACL, ACL_SIZE_INFORMATION, AclSizeInformation,
-    CONTAINER_INHERIT_ACE, DACL_SECURITY_INFORMATION, GROUP_SECURITY_INFORMATION, GetAce,
-    GetAclInformation, GetSecurityDescriptorControl, INHERIT_ONLY_ACE, INHERITED_ACE,
-    LookupAccountSidW, NO_PROPAGATE_INHERIT_ACE, OBJECT_INHERIT_ACE, OWNER_SECURITY_INFORMATION,
-    PSECURITY_DESCRIPTOR, PSID, SE_DACL_PROTECTED, SID_NAME_USE,
+    ACCESS_ALLOWED_ACE, ACCESS_DENIED_ACE, ACE_HEADER, ACL, ACL_SIZE_INFORMATION,
+    AclSizeInformation, CONTAINER_INHERIT_ACE, DACL_SECURITY_INFORMATION,
+    GROUP_SECURITY_INFORMATION, GetAce, GetAclInformation, GetSecurityDescriptorControl,
+    INHERIT_ONLY_ACE, INHERITED_ACE, LookupAccountSidW, NO_PROPAGATE_INHERIT_ACE,
+    OBJECT_INHERIT_ACE, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SE_DACL_PROTECTED,
+    SID_NAME_USE,
 };
 use windows::Win32::Storage::FileSystem::{
     FindClose, FindFirstStreamW, FindNextStreamW, FindStreamInfoStandard, WIN32_FIND_STREAM_DATA,
@@ -329,12 +330,14 @@ pub fn get_acl(target: &str, kind: ObjectKind) -> Result<AclInfo, WIN32_ERROR> {
                 let (ace_type, mask, sid_ptr) = match header.AceType {
                     0 => {
                         let ace = unsafe { &*ace_ptr.cast::<ACCESS_ALLOWED_ACE>() };
-                        let sid = PSID((&ace.SidStart as *const u32).cast::<c_void>() as *mut c_void);
+                        let sid =
+                            PSID((&ace.SidStart as *const u32).cast::<c_void>() as *mut c_void);
                         ("allow", ace.Mask, sid)
                     }
                     1 => {
                         let ace = unsafe { &*ace_ptr.cast::<ACCESS_DENIED_ACE>() };
-                        let sid = PSID((&ace.SidStart as *const u32).cast::<c_void>() as *mut c_void);
+                        let sid =
+                            PSID((&ace.SidStart as *const u32).cast::<c_void>() as *mut c_void);
                         ("deny", ace.Mask, sid)
                     }
                     _ => continue,

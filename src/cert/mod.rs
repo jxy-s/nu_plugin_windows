@@ -91,7 +91,11 @@ impl SimplePluginCommand for CertLs {
         let location = parse_location(call)?;
 
         let certs = list_certs(&store, location, false).map_err(|code| {
-            win32_code_error(code, format!("failed to open certificate store '{store}'"), span)
+            win32_code_error(
+                code,
+                format!("failed to open certificate store '{store}'"),
+                span,
+            )
         })?;
 
         let rows: Vec<Value> = certs.iter().map(|c| c.summary_to_value(span)).collect();
@@ -133,15 +137,28 @@ impl SimplePluginCommand for CertGet {
 
     fn signature(&self) -> Signature {
         Signature::build(SimplePluginCommand::name(self))
-            .required("thumbprint", SyntaxShape::String, "Certificate SHA-1 thumbprint (or prefix).")
-            .named("store", SyntaxShape::String, "Store name (default: 'My').", Some('s'))
+            .required(
+                "thumbprint",
+                SyntaxShape::String,
+                "Certificate SHA-1 thumbprint (or prefix).",
+            )
+            .named(
+                "store",
+                SyntaxShape::String,
+                "Store name (default: 'My').",
+                Some('s'),
+            )
             .named(
                 "location",
                 SyntaxShape::String,
                 "Store location: 'current_user'/'cu' (default) or 'local_machine'/'lm'.",
                 Some('l'),
             )
-            .switch("der", "Include the raw DER-encoded certificate bytes.", None)
+            .switch(
+                "der",
+                "Include the raw DER-encoded certificate bytes.",
+                None,
+            )
             .input_output_type(Type::Nothing, Type::record())
             .category(Category::System)
     }
@@ -171,7 +188,11 @@ impl SimplePluginCommand for CertGet {
         }
 
         let certs = list_certs(&store, location, include_der).map_err(|code| {
-            win32_code_error(code, format!("failed to open certificate store '{store}'"), span)
+            win32_code_error(
+                code,
+                format!("failed to open certificate store '{store}'"),
+                span,
+            )
         })?;
 
         let matches: Vec<_> = certs
@@ -246,8 +267,9 @@ impl SimplePluginCommand for CertStores {
     ) -> Result<Value, LabeledError> {
         let span = call.head;
         let location = parse_location(call)?;
-        let stores = list_system_stores(location)
-            .map_err(|code| win32_code_error(code, "failed to enumerate certificate stores", span))?;
+        let stores = list_system_stores(location).map_err(|code| {
+            win32_code_error(code, "failed to enumerate certificate stores", span)
+        })?;
         let vals = stores.into_iter().map(|s| Value::string(s, span)).collect();
         Ok(Value::list(vals, span))
     }

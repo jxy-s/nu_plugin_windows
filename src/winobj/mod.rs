@@ -295,7 +295,11 @@ impl SimplePluginCommand for WinObj {
 
     fn signature(&self) -> Signature {
         Signature::build(SimplePluginCommand::name(self))
-            .optional("path", SyntaxShape::String, r"NT Object Manager directory path (default: '\').")
+            .optional(
+                "path",
+                SyntaxShape::String,
+                r"NT Object Manager directory path (default: '\').",
+            )
             .named(
                 "type",
                 SyntaxShape::String,

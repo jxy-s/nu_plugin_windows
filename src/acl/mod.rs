@@ -82,7 +82,11 @@ impl SimplePluginCommand for AclGet {
 
     fn signature(&self) -> Signature {
         Signature::build(SimplePluginCommand::name(self))
-            .required("target", SyntaxShape::String, "File path, registry path, or service name.")
+            .required(
+                "target",
+                SyntaxShape::String,
+                "File path, registry path, or service name.",
+            )
             .named(
                 "type",
                 SyntaxShape::String,
@@ -126,7 +130,11 @@ impl SimplePluginCommand for AclGet {
         };
 
         let info = get_acl(&resolved, kind).map_err(|code| {
-            win32_code_error(code, format!("failed to read ACL for '{resolved}'"), target_span)
+            win32_code_error(
+                code,
+                format!("failed to read ACL for '{resolved}'"),
+                target_span,
+            )
         })?;
 
         Ok(info.to_nu_value(span))
@@ -197,7 +205,11 @@ impl SimplePluginCommand for AclAds {
 
     fn signature(&self) -> Signature {
         Signature::build(SimplePluginCommand::name(self))
-            .required("path", SyntaxShape::Filepath, "Path to NTFS file or directory.")
+            .required(
+                "path",
+                SyntaxShape::Filepath,
+                "Path to NTFS file or directory.",
+            )
             .switch("all", "Include the default '::$DATA' stream.", Some('a'))
             .input_output_type(Type::Nothing, Type::table())
             .category(Category::System)
@@ -219,7 +231,11 @@ impl SimplePluginCommand for AclAds {
         let full_str = full.to_string_lossy().into_owned();
 
         let entries = list_ads(&full_str).map_err(|code| {
-            win32_code_error(code, format!("failed to list streams for '{full_str}'"), path_span)
+            win32_code_error(
+                code,
+                format!("failed to list streams for '{full_str}'"),
+                path_span,
+            )
         })?;
 
         let rows: Vec<Value> = entries
@@ -387,7 +403,30 @@ mod tests {
             .unwrap()
             .into_value(nu_protocol::Span::test_data())
             .unwrap();
-        assert!(svc_acl.as_record().unwrap().get("sddl").unwrap().as_str().is_ok());
+        assert!(
+            svc_acl
+                .as_record()
+                .unwrap()
+                .get("sddl")
+                .unwrap()
+                .as_str()
+                .is_ok()
+        );
+
+        let reg_acl = test
+            .eval(r"acl get -t reg HKCU\Environment")
+            .unwrap()
+            .into_value(nu_protocol::Span::test_data())
+            .unwrap();
+        assert!(
+            reg_acl
+                .as_record()
+                .unwrap()
+                .get("sddl")
+                .unwrap()
+                .as_str()
+                .is_ok()
+        );
     }
 
     #[test]

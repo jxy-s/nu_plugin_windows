@@ -44,8 +44,8 @@ struct FileDirectoryInformation {
     last_access_time: i64,
     last_write_time: i64,
     change_time: i64,
-    end_of_file: i64,      // Current instances on NPFS
-    allocation_size: i64,  // Max instances on NPFS (-1 = unlimited)
+    end_of_file: i64,     // Current instances on NPFS
+    allocation_size: i64, // Max instances on NPFS (-1 = unlimited)
     file_attributes: u32,
     file_name_length: u32,
     file_name: [u16; 1],
@@ -91,8 +91,8 @@ fn list_named_pipes() -> Result<Vec<PipeEntry>, WIN32_ERROR> {
     let guard = WinHandle(handle);
 
     let ntdll_wide = to_wide("ntdll.dll");
-    let ntdll = unsafe { GetModuleHandleW(PCWSTR(ntdll_wide.as_ptr())) }
-        .map_err(|_| last_win32_error())?;
+    let ntdll =
+        unsafe { GetModuleHandleW(PCWSTR(ntdll_wide.as_ptr())) }.map_err(|_| last_win32_error())?;
     let proc = unsafe { GetProcAddress(ntdll, PCSTR(c"NtQueryDirectoryFile".as_ptr().cast())) }
         .ok_or_else(last_win32_error)?;
     let nt_qdf: NtQueryDirectoryFileFn = unsafe { std::mem::transmute(proc) };
@@ -179,7 +179,11 @@ impl SimplePluginCommand for PipeList {
 
     fn signature(&self) -> Signature {
         Signature::build(SimplePluginCommand::name(self))
-            .optional("filter", SyntaxShape::String, "Optional case-insensitive substring filter.")
+            .optional(
+                "filter",
+                SyntaxShape::String,
+                "Optional case-insensitive substring filter.",
+            )
             .input_output_type(Type::Nothing, Type::table())
             .category(Category::System)
     }

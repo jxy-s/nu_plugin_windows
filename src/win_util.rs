@@ -12,15 +12,29 @@ pub fn last_win32_error() -> WIN32_ERROR {
 }
 
 /// Build a `LabeledError` from a `windows::core::Error` with context and span.
-pub fn win32_error(err: &windows::core::Error, context: impl Into<String>, span: Span) -> LabeledError {
-    let msg = format!("{} (HRESULT {:#010x}: {})", context.into(), err.code().0, err.message());
+pub fn win32_error(
+    err: &windows::core::Error,
+    context: impl Into<String>,
+    span: Span,
+) -> LabeledError {
+    let msg = format!(
+        "{} (HRESULT {:#010x}: {})",
+        context.into(),
+        err.code().0,
+        err.message()
+    );
     LabeledError::new(msg).with_label("Windows API call failed", span)
 }
 
 /// Build a `LabeledError` from a `WIN32_ERROR` with a message and span.
 pub fn win32_code_error(code: WIN32_ERROR, context: impl Into<String>, span: Span) -> LabeledError {
     let err = windows::core::Error::from(code);
-    let msg = format!("{} (Win32 error {}: {})", context.into(), code.0, err.message());
+    let msg = format!(
+        "{} (Win32 error {}: {})",
+        context.into(),
+        code.0,
+        err.message()
+    );
     LabeledError::new(msg).with_label("Windows API call failed", span)
 }
 
@@ -186,11 +200,7 @@ pub fn complete_kernel_object_types() -> Option<Vec<nu_protocol::DynamicSuggesti
         names
             .into_iter()
             .map(|name| {
-                crate::complete::suggestion(
-                    crate::complete::quote_if_needed(name),
-                    None,
-                    true,
-                )
+                crate::complete::suggestion(crate::complete::quote_if_needed(name), None, true)
             })
             .collect(),
     )

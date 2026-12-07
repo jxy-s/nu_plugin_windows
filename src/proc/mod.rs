@@ -74,8 +74,10 @@ fn opt_bool(o: Option<bool>, span: Span) -> Value {
 fn parse_pid_arg(call: &EvaluatedCall, span: Span) -> Result<u32, LabeledError> {
     let raw: i64 = call.req(0)?;
     let arg_span = call.nth(0).map(|v| v.span()).unwrap_or(span);
-    u32::try_from(raw)
-        .map_err(|_| LabeledError::new("PID must be a non-negative 32-bit integer").with_label("invalid pid", arg_span))
+    u32::try_from(raw).map_err(|_| {
+        LabeledError::new("PID must be a non-negative 32-bit integer")
+            .with_label("invalid pid", arg_span)
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -173,7 +175,11 @@ impl SimplePluginCommand for ProcTokens {
         let pid_span = call.nth(0).map(|v| v.span()).unwrap_or(span);
 
         let detail = get_token_detail(pid).map_err(|c| {
-            win32_code_error(c, format!("failed to inspect token for PID {pid}"), pid_span)
+            win32_code_error(
+                c,
+                format!("failed to inspect token for PID {pid}"),
+                pid_span,
+            )
         })?;
 
         let privs: Vec<Value> = detail
@@ -394,9 +400,8 @@ impl SimplePluginCommand for ProcHandles {
             resolve_files,
         };
 
-        let handles = list_handles(&opts).map_err(|msg| {
-            LabeledError::new(msg).with_label("handle enumeration failed", span)
-        })?;
+        let handles = list_handles(&opts)
+            .map_err(|msg| LabeledError::new(msg).with_label("handle enumeration failed", span))?;
 
         let rows: Vec<Value> = handles
             .into_iter()
@@ -447,13 +452,19 @@ fn parse_handle_value(val: &Value) -> Result<u64, LabeledError> {
         Value::Int { val: n, .. } if *n >= 0 => Ok(*n as u64),
         Value::String { val: s, .. } => {
             let trimmed = s.trim();
-            if let Some(hex) = trimmed.strip_prefix("0x").or_else(|| trimmed.strip_prefix("0X")) {
-                u64::from_str_radix(hex, 16)
-                    .map_err(|_| LabeledError::new(format!("invalid hex handle '{s}'")).with_label("invalid handle", span))
+            if let Some(hex) = trimmed
+                .strip_prefix("0x")
+                .or_else(|| trimmed.strip_prefix("0X"))
+            {
+                u64::from_str_radix(hex, 16).map_err(|_| {
+                    LabeledError::new(format!("invalid hex handle '{s}'"))
+                        .with_label("invalid handle", span)
+                })
             } else {
-                trimmed
-                    .parse::<u64>()
-                    .map_err(|_| LabeledError::new(format!("invalid handle '{s}'")).with_label("invalid handle", span))
+                trimmed.parse::<u64>().map_err(|_| {
+                    LabeledError::new(format!("invalid handle '{s}'"))
+                        .with_label("invalid handle", span)
+                })
             }
         }
         other => Err(LabeledError::new(format!(
@@ -513,9 +524,8 @@ impl SimplePluginCommand for ProcCloseHandle {
                     .with_label("provide a handle value (e.g. 0x1A4)", span)
             })?;
             let handle_val = parse_handle_value(&handle_arg)?;
-            close_remote_handle(pid, handle_val, None, None).map_err(|msg| {
-                LabeledError::new(msg).with_label("failed to close handle", span)
-            })?;
+            close_remote_handle(pid, handle_val, None, None)
+                .map_err(|msg| LabeledError::new(msg).with_label("failed to close handle", span))?;
             return Ok(Value::record(
                 record! {
                     "pid" => Value::int(pid as i64, span),
@@ -533,7 +543,8 @@ impl SimplePluginCommand for ProcCloseHandle {
                     .with_label("not a record", rec_val.span())
             })?;
             let pid_val = rec.get("pid").ok_or_else(|| {
-                LabeledError::new("missing `pid` column").with_label("expected `pid`", rec_val.span())
+                LabeledError::new("missing `pid` column")
+                    .with_label("expected `pid`", rec_val.span())
             })?;
             let pid = u32::try_from(pid_val.as_int().map_err(|_| {
                 LabeledError::new("`pid` must be an integer")
@@ -547,12 +558,8 @@ impl SimplePluginCommand for ProcCloseHandle {
                     .with_label("expected `handle`", rec_val.span())
             })?;
             let handle_num = parse_handle_value(h_val)?;
-            let expected_obj = rec
-                .get("object")
-                .and_then(|v| parse_handle_value(v).ok());
-            let expected_type = rec
-                .get("type")
-                .and_then(|v| v.as_str().ok());
+            let expected_obj = rec.get("object").and_then(|v| parse_handle_value(v).ok());
+            let expected_type = rec.get("type").and_then(|v| v.as_str().ok());
 
             match close_remote_handle(pid, handle_num, expected_obj, expected_type) {
                 Ok(()) => Ok(Value::record(
@@ -592,8 +599,10 @@ impl SimplePluginCommand for ProcCloseHandle {
                 Ok(Value::list(results, span))
             }
             Value::Record { .. } => close_row(input),
-            _ => Err(LabeledError::new("missing pid/handle arguments or piped `proc handles` rows")
-                .with_label("pass `<pid> <handle>` or pipe from `proc handles`", span)),
+            _ => Err(LabeledError::new(
+                "missing pid/handle arguments or piped `proc handles` rows",
+            )
+            .with_label("pass `<pid> <handle>` or pipe from `proc handles`", span)),
         }
     }
 
@@ -667,7 +676,10 @@ impl SimplePluginCommand for ProcEnrich {
                 "expected table or record input, got {}",
                 other.get_type()
             ))
-            .with_label("pipe a table (like `ps`) or record into `proc enrich`", span)),
+            .with_label(
+                "pipe a table (like `ps`) or record into `proc enrich`",
+                span,
+            )),
         }
     }
 }
@@ -749,5 +761,12 @@ mod tests {
             .into_value(nu_protocol::Span::test_data())
             .unwrap();
         assert!(!handles.as_list().unwrap().is_empty());
+
+        // Guardrails: refuse closing handles in our own process and refuse multi-row close without --all.
+        assert!(test.eval(&format!("proc close-handle {pid} 0x4")).is_err());
+        assert!(
+            test.eval(&format!("proc handles {pid} | first 2 | proc close-handle"))
+                .is_err()
+        );
     }
 }

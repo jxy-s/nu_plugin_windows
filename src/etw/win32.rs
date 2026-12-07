@@ -6,13 +6,11 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use nu_protocol::{Record, Signals, Span, Value, record};
-use windows::Win32::Foundation::{
-    ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS, FILETIME, WIN32_ERROR,
-};
+use windows::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS, FILETIME, WIN32_ERROR};
 use windows::Win32::System::Diagnostics::Etw::{
     CONTROLTRACE_HANDLE, CloseTrace, ControlTraceW, EVENT_CONTROL_CODE_ENABLE_PROVIDER,
-    EVENT_HEADER_FLAG_32_BIT_HEADER, EVENT_RECORD, EVENT_TRACE_CONTROL_STOP,
-    EVENT_TRACE_LOGFILEW, EVENT_TRACE_LOGFILEW_0, EVENT_TRACE_LOGFILEW_1, EVENT_TRACE_PROPERTIES,
+    EVENT_HEADER_FLAG_32_BIT_HEADER, EVENT_RECORD, EVENT_TRACE_CONTROL_STOP, EVENT_TRACE_LOGFILEW,
+    EVENT_TRACE_LOGFILEW_0, EVENT_TRACE_LOGFILEW_1, EVENT_TRACE_PROPERTIES,
     EVENT_TRACE_REAL_TIME_MODE, EnableTraceEx2, OpenTraceW, PROCESS_TRACE_MODE_EVENT_RECORD,
     PROCESS_TRACE_MODE_REAL_TIME, PROCESSTRACE_HANDLE, PROVIDER_ENUMERATION_INFO,
     PropertyParamCount, PropertyParamLength, PropertyStruct, QueryAllTracesW, StartTraceW,
@@ -184,7 +182,9 @@ fn read_wide_at_offset(buf: &[u64], offset: u32) -> Option<String> {
 
 pub fn list_sessions() -> Result<Vec<SessionInfo>, WIN32_ERROR> {
     const MAX_SESSIONS: usize = 64;
-    let mut backing: Vec<Vec<u64>> = (0..MAX_SESSIONS).map(|_| alloc_trace_properties()).collect();
+    let mut backing: Vec<Vec<u64>> = (0..MAX_SESSIONS)
+        .map(|_| alloc_trace_properties())
+        .collect();
     let mut ptrs: Vec<*mut EVENT_TRACE_PROPERTIES> = backing
         .iter_mut()
         .map(|b| b.as_mut_ptr().cast::<EVENT_TRACE_PROPERTIES>())
@@ -249,9 +249,7 @@ struct TraceContext {
     tx: SyncSender<Value>,
 }
 
-unsafe extern "system" fn buffer_callback(
-    logfile: *mut EVENT_TRACE_LOGFILEW,
-) -> u32 {
+unsafe extern "system" fn buffer_callback(logfile: *mut EVENT_TRACE_LOGFILEW) -> u32 {
     if logfile.is_null() {
         return 1;
     }
@@ -503,7 +501,10 @@ fn decode_tdh_properties(
         let final_val = if elem_count > 1 || elem_count == 0 {
             Value::list(decoded_elems, span)
         } else {
-            decoded_elems.into_iter().next().unwrap_or_else(|| Value::nothing(span))
+            decoded_elems
+                .into_iter()
+                .next()
+                .unwrap_or_else(|| Value::nothing(span))
         };
 
         if let Some(existing) = prop_rec.get_mut(&prop_name) {
@@ -672,7 +673,8 @@ impl EtwTraceIter {
             let _session_guard = PanicSessionGuard(cleanup_name, cleanup_handle);
             let handles = [PROCESSTRACE_HANDLE { Value: th_val }];
             unsafe {
-                let _ = windows::Win32::System::Diagnostics::Etw::ProcessTrace(&handles, None, None);
+                let _ =
+                    windows::Win32::System::Diagnostics::Etw::ProcessTrace(&handles, None, None);
                 drop(Box::from_raw(ctx_addr as *mut TraceContext));
             }
         });
@@ -771,5 +773,6 @@ mod tests {
         let g = parse_guid(s).unwrap();
         assert_eq!(format_guid(&g), s);
         assert!(parse_guid("not-a-guid").is_err());
+        assert!(parse_guid("00000000-0000-0000-éé-000000000000").is_err());
     }
 }

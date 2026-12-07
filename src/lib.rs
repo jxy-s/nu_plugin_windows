@@ -24,13 +24,13 @@ mod proc;
 mod reg;
 #[cfg(feature = "svc")]
 mod svc;
+pub mod win_util;
 #[cfg(feature = "winerr")]
 mod winerr;
 #[cfg(feature = "winobj")]
 mod winobj;
 #[cfg(feature = "wmi")]
 mod wmi;
-pub mod win_util;
 
 use nu_plugin::{EngineInterface, EvaluatedCall, Plugin, PluginCommand, SimplePluginCommand};
 use nu_protocol::{Category, LabeledError, Signature, Type, Value, record};
@@ -144,6 +144,7 @@ struct NamespaceCommand {
     description: &'static str,
 }
 
+#[allow(dead_code)]
 impl NamespaceCommand {
     const fn new(name: &'static str, description: &'static str) -> Self {
         Self { name, description }
@@ -215,9 +216,45 @@ impl SimplePluginCommand for WinInfo {
             .map(|c| Value::string(c.name(), span))
             .collect();
 
+        let feature_names: &[&str] = &[
+            #[cfg(feature = "acl")]
+            "acl",
+            #[cfg(feature = "cert")]
+            "cert",
+            #[cfg(feature = "clip")]
+            "clip",
+            #[cfg(feature = "etw")]
+            "etw",
+            #[cfg(feature = "evtx")]
+            "evtx",
+            #[cfg(feature = "net")]
+            "net",
+            #[cfg(feature = "pe")]
+            "pe",
+            #[cfg(feature = "pipe")]
+            "pipe",
+            #[cfg(feature = "proc")]
+            "proc",
+            #[cfg(feature = "reg")]
+            "reg",
+            #[cfg(feature = "svc")]
+            "svc",
+            #[cfg(feature = "winerr")]
+            "winerr",
+            #[cfg(feature = "winobj")]
+            "winobj",
+            #[cfg(feature = "wmi")]
+            "wmi",
+        ];
+        let enabled_features: Vec<Value> = feature_names
+            .iter()
+            .map(|&f| Value::string(f, span))
+            .collect();
+
         Ok(Value::record(
             record! {
                 "version" => Value::string(plugin.version(), span),
+                "features" => Value::list(enabled_features, span),
                 "commands" => Value::list(commands, span),
             },
             span,

@@ -78,7 +78,11 @@ pub fn static_suggestions(items: &[(&str, &str)]) -> Option<Vec<DynamicSuggestio
 /// Wrap a completion value in quotes if it contains whitespace or Nushell metacharacters.
 pub fn quote_if_needed(s: &str) -> String {
     let needs_quotes = s.chars().any(|c| {
-        c.is_whitespace() || matches!(c, '(' | ')' | '[' | ']' | '{' | '}' | ';' | '|' | '\'' | '"')
+        c.is_whitespace()
+            || matches!(
+                c,
+                '(' | ')' | '[' | ']' | '{' | '}' | ';' | '|' | '\'' | '"'
+            )
     });
     if !needs_quotes {
         return s.to_string();

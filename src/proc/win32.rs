@@ -8,18 +8,18 @@ use windows::Win32::Foundation::{
     CloseHandle, DUPLICATE_CLOSE_SOURCE, DUPLICATE_HANDLE_OPTIONS, DuplicateHandle, HANDLE, HLOCAL,
     INVALID_HANDLE_VALUE, LocalFree, WIN32_ERROR,
 };
-use windows::Win32::Storage::FileSystem::{
-    FILE_NAME_NORMALIZED, GETFINALPATHNAMEBYHANDLE_FLAGS, GetFinalPathNameByHandleW,
-    VOLUME_NAME_DOS,
-};
 use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
 use windows::Win32::Security::{
     GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, LookupAccountSidW,
-    LookupPrivilegeNameW, PSID, SE_PRIVILEGE_ENABLED,
-    SE_PRIVILEGE_ENABLED_BY_DEFAULT, SE_PRIVILEGE_REMOVED, SID_NAME_USE, TOKEN_ELEVATION,
-    TOKEN_ELEVATION_TYPE, TOKEN_GROUPS, TOKEN_INFORMATION_CLASS, TOKEN_MANDATORY_LABEL,
-    TOKEN_PRIVILEGES, TOKEN_QUERY, TOKEN_USER, TokenElevation, TokenElevationType, TokenGroups,
-    TokenIntegrityLevel, TokenIsAppContainer, TokenPrivileges, TokenSessionId, TokenUser,
+    LookupPrivilegeNameW, PSID, SE_PRIVILEGE_ENABLED, SE_PRIVILEGE_ENABLED_BY_DEFAULT,
+    SE_PRIVILEGE_REMOVED, SID_NAME_USE, TOKEN_ELEVATION, TOKEN_ELEVATION_TYPE, TOKEN_GROUPS,
+    TOKEN_INFORMATION_CLASS, TOKEN_MANDATORY_LABEL, TOKEN_PRIVILEGES, TOKEN_QUERY, TOKEN_USER,
+    TokenElevation, TokenElevationType, TokenGroups, TokenIntegrityLevel, TokenIsAppContainer,
+    TokenPrivileges, TokenSessionId, TokenUser,
+};
+use windows::Win32::Storage::FileSystem::{
+    FILE_NAME_NORMALIZED, GETFINALPATHNAMEBYHANDLE_FLAGS, GetFinalPathNameByHandleW,
+    VOLUME_NAME_DOS,
 };
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, MODULEENTRY32W, Module32FirstW, Module32NextW, PROCESSENTRY32W,
@@ -502,10 +502,8 @@ pub fn get_token_detail(pid: u32) -> Result<TokenDetail, WIN32_ERROR> {
 }
 
 pub fn list_modules(pid: u32) -> Result<Vec<ModuleInfo>, WIN32_ERROR> {
-    let snap = unsafe {
-        CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, pid)
-    }
-    .map_err(|_| last_win32_error())?;
+    let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, pid) }
+        .map_err(|_| last_win32_error())?;
     let snap_guard = WinHandle(snap);
 
     let mut entry = MODULEENTRY32W {
@@ -562,8 +560,7 @@ struct SystemHandleInformationEx {
     handles: [SystemHandleTableEntryInfoEx; 1],
 }
 
-type NtQuerySystemInformationFn =
-    unsafe extern "system" fn(u32, *mut c_void, u32, *mut u32) -> i32;
+type NtQuerySystemInformationFn = unsafe extern "system" fn(u32, *mut c_void, u32, *mut u32) -> i32;
 type NtQueryObjectFn = unsafe extern "system" fn(HANDLE, u32, *mut c_void, u32, *mut u32) -> i32;
 
 const STATUS_INFO_LENGTH_MISMATCH: i32 = 0xC000_0004u32 as i32;
@@ -588,7 +585,10 @@ fn query_unicode_object_info(
                 &mut ret_len,
             )
         };
-        if status == STATUS_INFO_LENGTH_MISMATCH && (ret_len as usize) > buf.len() && ret_len <= 65536 {
+        if status == STATUS_INFO_LENGTH_MISMATCH
+            && (ret_len as usize) > buf.len()
+            && ret_len <= 65536
+        {
             buf.resize((ret_len as usize) + 64, 0);
             continue;
         }
@@ -669,10 +669,9 @@ fn query_system_handles_raw() -> Result<Vec<u8>, String> {
     let ntdll_wide = to_wide("ntdll.dll");
     let ntdll = unsafe { GetModuleHandleW(PCWSTR(ntdll_wide.as_ptr())) }
         .map_err(|e| format!("failed to load ntdll.dll: {e}"))?;
-    let qsi_ptr = unsafe {
-        GetProcAddress(ntdll, PCSTR(c"NtQuerySystemInformation".as_ptr().cast()))
-    }
-    .ok_or_else(|| "NtQuerySystemInformation not found".to_string())?;
+    let qsi_ptr =
+        unsafe { GetProcAddress(ntdll, PCSTR(c"NtQuerySystemInformation".as_ptr().cast())) }
+            .ok_or_else(|| "NtQuerySystemInformation not found".to_string())?;
     let nt_qsi: NtQuerySystemInformationFn = unsafe { std::mem::transmute(qsi_ptr) };
 
     let mut buf = vec![0u8; 2 * 1024 * 1024];
@@ -730,9 +729,8 @@ pub fn list_handles(opts: &HandleQueryOptions) -> Result<Vec<HandleInfo>, String
 
     let type_needle = opts.type_filter.as_ref().map(|s| s.to_ascii_lowercase());
     let name_needle = opts.name_filter.as_ref().map(|s| s.to_ascii_lowercase());
-    let resolve_files = opts.resolve_files
-        || name_needle.is_some()
-        || type_needle.as_deref() == Some("file");
+    let resolve_files =
+        opts.resolve_files || name_needle.is_some() || type_needle.as_deref() == Some("file");
 
     let header = unsafe { &*buf.as_ptr().cast::<SystemHandleInformationEx>() };
     let count = header.number_of_handles;
@@ -833,10 +831,7 @@ pub fn list_handles(opts: &HandleQueryOptions) -> Result<Vec<HandleInfo>, String
             }
         }
 
-        let process = proc_names
-            .get(&entry_pid)
-            .cloned()
-            .unwrap_or_default();
+        let process = proc_names.get(&entry_pid).cloned().unwrap_or_default();
 
         out.push(HandleInfo {
             pid: entry_pid,

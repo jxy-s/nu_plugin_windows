@@ -18,9 +18,7 @@ use crate::complete::{
 };
 use crate::win_util::{filetime_to_value, win32_code_error};
 
-use win32::{
-    ParsedRegPath, ROOT_HIVES, RegKey, RegValueData, RegValueKind, RegView, delete_key,
-};
+use win32::{ParsedRegPath, ROOT_HIVES, RegKey, RegValueData, RegValueKind, RegView, delete_key};
 
 pub fn commands() -> Vec<Box<dyn PluginCommand<Plugin = WindowsPlugin>>> {
     vec![
@@ -164,7 +162,11 @@ impl SimplePluginCommand for RegLs {
 
     fn signature(&self) -> Signature {
         Signature::build(SimplePluginCommand::name(self))
-            .optional("path", SyntaxShape::String, "Registry key path (e.g. HKCU\\Environment).")
+            .optional(
+                "path",
+                SyntaxShape::String,
+                "Registry key path (e.g. HKCU\\Environment).",
+            )
             .switch("keys", "List subkeys only.", Some('k'))
             .switch("values", "List values only.", Some('v'))
             .named(
@@ -214,7 +216,11 @@ impl SimplePluginCommand for RegLs {
         let show_values = !keys_only || values_only;
 
         let key = RegKey::open(&parsed, KEY_READ, view).map_err(|code| {
-            win32_code_error(code, format!("failed to open '{}'", parsed.display_path()), path_span)
+            win32_code_error(
+                code,
+                format!("failed to open '{}'", parsed.display_path()),
+                path_span,
+            )
         })?;
 
         let mut rows = Vec::new();
@@ -336,7 +342,11 @@ impl SimplePluginCommand for RegGet {
 
         let parsed = parse_path_arg(&raw_path, path_span)?;
         let key = RegKey::open(&parsed, KEY_READ, view).map_err(|code| {
-            win32_code_error(code, format!("failed to open '{}'", parsed.display_path()), path_span)
+            win32_code_error(
+                code,
+                format!("failed to open '{}'", parsed.display_path()),
+                path_span,
+            )
         })?;
 
         if let Some(raw_name) = name_arg {
@@ -585,7 +595,10 @@ fn nu_value_to_reg_data(
                 "cannot infer registry type for Nushell type '{}'",
                 other.get_type()
             ))
-            .with_label("specify --type or pass string, int, binary, or list<string>", span)),
+            .with_label(
+                "specify --type or pass string, int, binary, or list<string>",
+                span,
+            )),
         },
         Some(RegValueKind::Sz) => {
             let s = val.coerce_str().map_err(|_| {
@@ -618,8 +631,7 @@ fn nu_value_to_reg_data(
         }
         Some(RegValueKind::Binary) => {
             let b = val.as_binary().map_err(|_| {
-                LabeledError::new("REG_BINARY requires binary data")
-                    .with_label("not binary", span)
+                LabeledError::new("REG_BINARY requires binary data").with_label("not binary", span)
             })?;
             Ok(RegValueData::Binary(b.to_vec()))
         }
@@ -639,10 +651,11 @@ fn nu_value_to_reg_data(
             Ok(RegValueData::MultiSz(items))
         }
         Some(RegValueKind::None) => Ok(RegValueData::None),
-        Some(other) => Err(
-            LabeledError::new(format!("unsupported registry type '{}'", other.as_str()))
-                .with_label("unsupported --type", span),
-        ),
+        Some(other) => Err(LabeledError::new(format!(
+            "unsupported registry type '{}'",
+            other.as_str()
+        ))
+        .with_label("unsupported --type", span)),
     }
 }
 
@@ -671,8 +684,16 @@ impl SimplePluginCommand for RegRm {
                 SyntaxShape::String,
                 "Value name to delete (omit with --key to delete the key itself).",
             )
-            .switch("key", "Confirm deleting the registry key itself when no value name is given.", Some('k'))
-            .switch("recursive", "Recursively delete subkeys when deleting a key (requires --key).", Some('r'))
+            .switch(
+                "key",
+                "Confirm deleting the registry key itself when no value name is given.",
+                Some('k'),
+            )
+            .switch(
+                "recursive",
+                "Recursively delete subkeys when deleting a key (requires --key).",
+                Some('r'),
+            )
             .named(
                 "view",
                 SyntaxShape::String,
@@ -729,7 +750,10 @@ impl SimplePluginCommand for RegRm {
                 "refusing to delete registry key '{}' without --key (-k)",
                 parsed.display_path()
             ))
-            .with_label("pass a value name or --key (-k) to delete the key", path_span));
+            .with_label(
+                "pass a value name or --key (-k) to delete the key",
+                path_span,
+            ));
         }
 
         delete_key(&parsed, recursive, view).map_err(|code| {
@@ -781,9 +805,17 @@ impl SimplePluginCommand for RegFind {
 
     fn signature(&self) -> Signature {
         Signature::build(SimplePluginCommand::name(self))
-            .required("path", SyntaxShape::String, "Root registry key path to search.")
+            .required(
+                "path",
+                SyntaxShape::String,
+                "Root registry key path to search.",
+            )
             .required("pattern", SyntaxShape::String, "Substring to search for.")
-            .switch("case-sensitive", "Perform case-sensitive matching.", Some('s'))
+            .switch(
+                "case-sensitive",
+                "Perform case-sensitive matching.",
+                Some('s'),
+            )
             .switch("keys-only", "Match key names only.", Some('k'))
             .switch("values-only", "Match value names and data only.", Some('v'))
             .named(
@@ -978,7 +1010,11 @@ mod tests {
     #[test]
     fn reg_ls_root_hives() {
         let mut test = PluginTest::new("windows", WindowsPlugin.into()).unwrap();
-        let val = test.eval("reg ls").unwrap().into_value(nu_protocol::Span::test_data()).unwrap();
+        let val = test
+            .eval("reg ls")
+            .unwrap()
+            .into_value(nu_protocol::Span::test_data())
+            .unwrap();
         let list = val.as_list().unwrap();
         assert_eq!(list.len(), 5);
     }

@@ -7,8 +7,8 @@ use nu_protocol::{Record, Span, Value};
 use windows::Win32::Foundation::VARIANT_BOOL;
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
-    CoInitializeSecurity, CoSetProxyBlanket, CoUninitialize, EOAC_NONE,
-    RPC_C_AUTHN_LEVEL_CALL, RPC_C_AUTHN_LEVEL_DEFAULT, RPC_C_IMP_LEVEL_IMPERSONATE, SAFEARRAY,
+    CoInitializeSecurity, CoSetProxyBlanket, CoUninitialize, EOAC_NONE, RPC_C_AUTHN_LEVEL_CALL,
+    RPC_C_AUTHN_LEVEL_DEFAULT, RPC_C_IMP_LEVEL_IMPERSONATE, SAFEARRAY,
 };
 use windows::Win32::System::Ole::{
     SafeArrayGetElement, SafeArrayGetLBound, SafeArrayGetUBound, SafeArrayGetVartype,
@@ -19,7 +19,7 @@ use windows::Win32::System::Variant::{
     VT_NULL, VT_R4, VT_R8, VT_UI1, VT_UI2, VT_UI4, VT_UI8, VT_UINT,
 };
 use windows::Win32::System::Wmi::{
-    CIM_DATETIME, CIM_SINT64, CIM_UINT16, CIM_UINT32, CIM_UINT64, CIM_UINT8, IWbemClassObject,
+    CIM_DATETIME, CIM_SINT64, CIM_UINT8, CIM_UINT16, CIM_UINT32, CIM_UINT64, IWbemClassObject,
     IWbemLocator, IWbemServices, WBEM_FLAG_FORWARD_ONLY, WBEM_FLAG_NONSYSTEM_ONLY,
     WBEM_FLAG_RETURN_IMMEDIATELY, WBEM_INFINITE, WbemLocator,
 };
@@ -203,11 +203,7 @@ pub fn list_classes(namespace: String, filter: Option<String>) -> Result<Vec<Str
     })
 }
 
-fn wbem_object_to_value(
-    obj: &IWbemClassObject,
-    include_system: bool,
-    span: Span,
-) -> Result<Value> {
+fn wbem_object_to_value(obj: &IWbemClassObject, include_system: bool, span: Span) -> Result<Value> {
     let enum_flags = if include_system {
         0
     } else {
@@ -224,9 +220,7 @@ fn wbem_object_to_value(
         let mut cim_type = 0i32;
         let mut flavor = 0i32;
 
-        let res = unsafe {
-            obj.Next(0, &mut name, &mut val, &mut cim_type, &mut flavor)
-        };
+        let res = unsafe { obj.Next(0, &mut name, &mut val, &mut cim_type, &mut flavor) };
         if let Err(err) = res {
             let _ = unsafe { obj.EndEnumeration() };
             return Err(err);
@@ -362,12 +356,8 @@ fn read_safearray_element(
             }
             VT_BOOL => {
                 let mut v = VARIANT_BOOL(0);
-                if SafeArrayGetElement(
-                    psa,
-                    &idx,
-                    (&mut v as *mut VARIANT_BOOL).cast::<c_void>(),
-                )
-                .is_ok()
+                if SafeArrayGetElement(psa, &idx, (&mut v as *mut VARIANT_BOOL).cast::<c_void>())
+                    .is_ok()
                 {
                     return Value::bool(v.as_bool(), span);
                 }

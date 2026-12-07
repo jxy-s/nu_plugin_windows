@@ -189,14 +189,15 @@ impl SimplePluginCommand for WinErr {
         let custom_module: Option<String> = match call.get_flag::<String>("module")? {
             Some(raw_mod) => {
                 let p = Path::new(&raw_mod);
-                let resolved = if !p.is_absolute() && (raw_mod.contains('\\') || raw_mod.contains('/')) {
-                    match engine.get_current_dir() {
-                        Ok(cwd) => Path::new(&cwd).join(p).to_string_lossy().into_owned(),
-                        Err(_) => raw_mod,
-                    }
-                } else {
-                    raw_mod
-                };
+                let resolved =
+                    if !p.is_absolute() && (raw_mod.contains('\\') || raw_mod.contains('/')) {
+                        match engine.get_current_dir() {
+                            Ok(cwd) => Path::new(&cwd).join(p).to_string_lossy().into_owned(),
+                            Err(_) => raw_mod,
+                        }
+                    } else {
+                        raw_mod
+                    };
                 load_custom_module(&resolved).map_err(|msg| {
                     LabeledError::new(msg).with_label("could not load --module DLL", span)
                 })?;

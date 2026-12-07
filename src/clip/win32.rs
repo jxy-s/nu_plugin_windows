@@ -177,6 +177,11 @@ pub fn get_files() -> Result<Option<Vec<String>>, WIN32_ERROR> {
 }
 
 pub fn get_raw_format(fmt: u32) -> Result<Option<Vec<u8>>, WIN32_ERROR> {
+    // Reject GDI object handle formats (HBITMAP, HMETAFILEPICT, HPALETTE, HENHMETAFILE)
+    // which are not HGLOBAL memory blocks and cannot be passed to GlobalLock/GlobalSize.
+    if matches!(fmt, 2 | 3 | 9 | 14) {
+        return Err(windows::Win32::Foundation::ERROR_NOT_SUPPORTED);
+    }
     let _clip = ClipboardGuard::open()?;
     if !has_format(fmt) {
         return Ok(None);
@@ -212,7 +217,11 @@ pub fn set_text(text: &str) -> Result<(), WIN32_ERROR> {
             return Err(last_win32_error());
         };
         unsafe {
-            std::ptr::copy_nonoverlapping(wide.as_ptr().cast::<u8>(), lock.ptr.cast::<u8>(), byte_len);
+            std::ptr::copy_nonoverlapping(
+                wide.as_ptr().cast::<u8>(),
+                lock.ptr.cast::<u8>(),
+                byte_len,
+            );
         }
     }
 

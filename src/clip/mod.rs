@@ -16,7 +16,10 @@ use crate::win_util::win32_code_error;
 use win32::{clear, get_files, get_raw_format, get_text, list_formats, set_text};
 
 const CLIP_FORMATS: &[(&str, &str)] = &[
-    ("md", "Pretty-printed Markdown table (`to md --pretty`, default)"),
+    (
+        "md",
+        "Pretty-printed Markdown table (`to md --pretty`, default)",
+    ),
     ("json", "JSON text (`to json`)"),
     ("yaml", "YAML text (`to yaml`)"),
     ("toml", "TOML text (`to toml`)"),
@@ -193,7 +196,11 @@ impl SimplePluginCommand for ClipGet {
 
     fn signature(&self) -> Signature {
         Signature::build(SimplePluginCommand::name(self))
-            .switch("files", "Read copied file paths (CF_HDROP) as a list.", Some('f'))
+            .switch(
+                "files",
+                "Read copied file paths (CF_HDROP) as a list.",
+                Some('f'),
+            )
             .named(
                 "format",
                 SyntaxShape::Int,
@@ -309,8 +316,7 @@ impl SimplePluginCommand for ClipSet {
             }
         };
 
-        set_text(&text)
-            .map_err(|c| win32_code_error(c, "failed to write to clipboard", span))?;
+        set_text(&text).map_err(|c| win32_code_error(c, "failed to write to clipboard", span))?;
         Ok(Value::nothing(span))
     }
 

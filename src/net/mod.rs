@@ -49,8 +49,17 @@ impl SimplePluginCommand for NetConnections {
                 "Protocol filter: all (default), tcp, udp, tcp4, tcp6, udp4, or udp6.",
                 Some('p'),
             )
-            .switch("listening", "Show only listening TCP sockets and bound UDP ports.", Some('l'))
-            .named("pid", SyntaxShape::Int, "Filter by owning process ID.", None)
+            .switch(
+                "listening",
+                "Show only listening TCP sockets and bound UDP ports.",
+                Some('l'),
+            )
+            .named(
+                "pid",
+                SyntaxShape::Int,
+                "Filter by owning process ID.",
+                None,
+            )
             .input_output_type(Type::Nothing, Type::table())
             .category(Category::System)
     }
@@ -80,8 +89,10 @@ impl SimplePluginCommand for NetConnections {
         let pid_filter: Option<u32> = match call.get_flag::<i64>("pid")? {
             Some(n) if n >= 0 && n <= u32::MAX as i64 => Some(n as u32),
             Some(_) => {
-                return Err(LabeledError::new("--pid must be a non-negative 32-bit integer")
-                    .with_label("invalid pid", span));
+                return Err(
+                    LabeledError::new("--pid must be a non-negative 32-bit integer")
+                        .with_label("invalid pid", span),
+                );
             }
             None => None,
         };

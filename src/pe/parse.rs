@@ -63,15 +63,12 @@ pub fn parse_pe(bytes: &[u8]) -> Result<PeSummary, String> {
     let aligned: Vec<u32> = {
         let words = bytes.len().div_ceil(4);
         let mut buf = vec![0u32; words];
-        let dst = unsafe {
-            std::slice::from_raw_parts_mut(buf.as_mut_ptr().cast::<u8>(), bytes.len())
-        };
+        let dst =
+            unsafe { std::slice::from_raw_parts_mut(buf.as_mut_ptr().cast::<u8>(), bytes.len()) };
         dst.copy_from_slice(bytes);
         buf
     };
-    let slice = unsafe {
-        std::slice::from_raw_parts(aligned.as_ptr().cast::<u8>(), bytes.len())
-    };
+    let slice = unsafe { std::slice::from_raw_parts(aligned.as_ptr().cast::<u8>(), bytes.len()) };
     let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let file = PeFile::from_bytes(slice).map_err(|e| format!("invalid PE binary: {e}"))?;
         match file {
@@ -94,7 +91,11 @@ fn extract_pe64(pe: pelite::pe64::PeFile<'_>, bytes: &[u8]) -> PeSummary {
     let mut imports = Vec::new();
     if let Ok(imp) = pe.imports() {
         for desc in imp {
-            let dll = desc.dll_name().map(|s| s.to_str().unwrap_or("")).unwrap_or("").to_string();
+            let dll = desc
+                .dll_name()
+                .map(|s| s.to_str().unwrap_or(""))
+                .unwrap_or("")
+                .to_string();
             if let Ok(iat) = desc.int() {
                 for entry in iat.flatten() {
                     imports.push(import_entry(&dll, entry, false));
@@ -114,7 +115,9 @@ fn extract_pe64(pe: pelite::pe64::PeFile<'_>, bytes: &[u8]) -> PeSummary {
                     continue;
                 };
                 let name = match by.name_lookup(i) {
-                    Ok(Import::ByName { name, .. }) => Some(name.to_str().unwrap_or("").to_string()),
+                    Ok(Import::ByName { name, .. }) => {
+                        Some(name.to_str().unwrap_or("").to_string())
+                    }
                     _ => None,
                 };
                 let (rva, forwarder) = match sym {
@@ -183,7 +186,11 @@ fn extract_pe32(pe: pelite::pe32::PeFile<'_>, bytes: &[u8]) -> PeSummary {
     let mut imports = Vec::new();
     if let Ok(imp) = pe.imports() {
         for desc in imp {
-            let dll = desc.dll_name().map(|s| s.to_str().unwrap_or("")).unwrap_or("").to_string();
+            let dll = desc
+                .dll_name()
+                .map(|s| s.to_str().unwrap_or(""))
+                .unwrap_or("")
+                .to_string();
             if let Ok(iat) = desc.int() {
                 for entry in iat.flatten() {
                     imports.push(import_entry(&dll, entry, false));
@@ -203,7 +210,9 @@ fn extract_pe32(pe: pelite::pe32::PeFile<'_>, bytes: &[u8]) -> PeSummary {
                     continue;
                 };
                 let name = match by.name_lookup(i) {
-                    Ok(Import::ByName { name, .. }) => Some(name.to_str().unwrap_or("").to_string()),
+                    Ok(Import::ByName { name, .. }) => {
+                        Some(name.to_str().unwrap_or("").to_string())
+                    }
                     _ => None,
                 };
                 let (rva, forwarder) = match sym {
@@ -323,7 +332,9 @@ fn format_codeview_id(cv: pelite::pe64::debug::CodeView<'_>) -> (String, u32, St
     }
 }
 
-fn extract_version_info(vi: &pelite::resources::version_info::VersionInfo<'_>) -> Option<Vec<(String, String)>> {
+fn extract_version_info(
+    vi: &pelite::resources::version_info::VersionInfo<'_>,
+) -> Option<Vec<(String, String)>> {
     let lang = *vi.translation().first()?;
     let keys = [
         "CompanyName",

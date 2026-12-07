@@ -36,7 +36,9 @@ impl RegView {
         match s {
             "32" => Ok(Self::Wow64_32),
             "64" => Ok(Self::Wow64_64),
-            other => Err(format!("invalid registry view '{other}'; expected '32' or '64'")),
+            other => Err(format!(
+                "invalid registry view '{other}'; expected '32' or '64'"
+            )),
         }
     }
 
@@ -374,9 +376,8 @@ impl RegKey {
         let wide = to_wide(&path.subkey);
         let mut handle = HKEY::default();
         let sam = access | view.sam_flags();
-        let status = unsafe {
-            RegOpenKeyExW(path.hive, PCWSTR(wide.as_ptr()), Some(0), sam, &mut handle)
-        };
+        let status =
+            unsafe { RegOpenKeyExW(path.hive, PCWSTR(wide.as_ptr()), Some(0), sam, &mut handle) };
         if status != ERROR_SUCCESS {
             return Err(status);
         }
@@ -665,7 +666,8 @@ pub fn delete_key(path: &ParsedRegPath, recursive: bool, view: RegView) -> Resul
     if recursive {
         let key = RegKey::open(
             path,
-            KEY_READ | windows::Win32::System::Registry::KEY_WRITE
+            KEY_READ
+                | windows::Win32::System::Registry::KEY_WRITE
                 | windows::Win32::System::Registry::REG_SAM_FLAGS(0x0001_0000), // DELETE
             view,
         )?;
@@ -699,9 +701,13 @@ mod tests {
         assert_eq!(p2.hive_name, "HKCU");
         assert_eq!(p2.subkey, "Environment");
 
-        let p_slash = ParsedRegPath::parse(r"HKCR\MIME\Database\Content Type\application/json").unwrap();
+        let p_slash =
+            ParsedRegPath::parse(r"HKCR\MIME\Database\Content Type\application/json").unwrap();
         assert_eq!(p_slash.hive_name, "HKCR");
-        assert_eq!(p_slash.subkey, r"MIME\Database\Content Type\application/json");
+        assert_eq!(
+            p_slash.subkey,
+            r"MIME\Database\Content Type\application/json"
+        );
 
         let p3 = ParsedRegPath::parse("HKCR").unwrap();
         assert_eq!(p3.hive_name, "HKCR");

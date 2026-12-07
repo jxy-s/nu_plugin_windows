@@ -8,9 +8,9 @@ use windows::Win32::Foundation::{
 };
 use windows::Win32::System::EventLog::{
     EVT_HANDLE, EvtClose, EvtFormatMessage, EvtFormatMessageEvent, EvtNext, EvtNextChannelPath,
-    EvtOpenChannelEnum, EvtOpenPublisherMetadata, EvtQuery, EvtQueryChannelPath,
-    EvtQueryFilePath, EvtQueryForwardDirection, EvtQueryReverseDirection, EvtRender,
-    EvtRenderEventXml, EvtSubscribe, EvtSubscribeToFutureEvents,
+    EvtOpenChannelEnum, EvtOpenPublisherMetadata, EvtQuery, EvtQueryChannelPath, EvtQueryFilePath,
+    EvtQueryForwardDirection, EvtQueryReverseDirection, EvtRender, EvtRenderEventXml, EvtSubscribe,
+    EvtSubscribeToFutureEvents,
 };
 use windows::Win32::System::Threading::{CreateEventW, ResetEvent, WaitForSingleObject};
 use windows::core::{PCWSTR, Result};

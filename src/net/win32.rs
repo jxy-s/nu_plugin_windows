@@ -115,7 +115,8 @@ fn port_from_network(raw: u32) -> u16 {
 
 fn fetch_tcp_table(af: u32) -> Result<Vec<u8>, WIN32_ERROR> {
     let mut size = 0u32;
-    let first = unsafe { GetExtendedTcpTable(None, &mut size, true, af, TCP_TABLE_OWNER_PID_ALL, 0) };
+    let first =
+        unsafe { GetExtendedTcpTable(None, &mut size, true, af, TCP_TABLE_OWNER_PID_ALL, 0) };
     if first != ERROR_INSUFFICIENT_BUFFER.0 && first != ERROR_SUCCESS.0 {
         return Err(WIN32_ERROR(first));
     }
@@ -178,7 +179,10 @@ pub fn list_connections(proto: ProtoFilter) -> Result<Vec<ConnectionEntry>, WIN3
     let lookup_proc = |pid: u32| procs.get(&pid).cloned().unwrap_or_default();
     let mut out = Vec::new();
 
-    if matches!(proto, ProtoFilter::All | ProtoFilter::Tcp | ProtoFilter::Tcp4) {
+    if matches!(
+        proto,
+        ProtoFilter::All | ProtoFilter::Tcp | ProtoFilter::Tcp4
+    ) {
         if let Ok(buf) = fetch_tcp_table(AF_INET.0 as u32) {
             let table = unsafe { &*buf.as_ptr().cast::<MIB_TCPTABLE_OWNER_PID>() };
             let rows = unsafe {
@@ -202,7 +206,10 @@ pub fn list_connections(proto: ProtoFilter) -> Result<Vec<ConnectionEntry>, WIN3
         }
     }
 
-    if matches!(proto, ProtoFilter::All | ProtoFilter::Tcp | ProtoFilter::Tcp6) {
+    if matches!(
+        proto,
+        ProtoFilter::All | ProtoFilter::Tcp | ProtoFilter::Tcp6
+    ) {
         if let Ok(buf) = fetch_tcp_table(AF_INET6.0 as u32) {
             let table = unsafe { &*buf.as_ptr().cast::<MIB_TCP6TABLE_OWNER_PID>() };
             let rows = unsafe {
@@ -226,7 +233,10 @@ pub fn list_connections(proto: ProtoFilter) -> Result<Vec<ConnectionEntry>, WIN3
         }
     }
 
-    if matches!(proto, ProtoFilter::All | ProtoFilter::Udp | ProtoFilter::Udp4) {
+    if matches!(
+        proto,
+        ProtoFilter::All | ProtoFilter::Udp | ProtoFilter::Udp4
+    ) {
         if let Ok(buf) = fetch_udp_table(AF_INET.0 as u32) {
             let table = unsafe { &*buf.as_ptr().cast::<MIB_UDPTABLE_OWNER_PID>() };
             let rows = unsafe {
@@ -248,7 +258,10 @@ pub fn list_connections(proto: ProtoFilter) -> Result<Vec<ConnectionEntry>, WIN3
         }
     }
 
-    if matches!(proto, ProtoFilter::All | ProtoFilter::Udp | ProtoFilter::Udp6) {
+    if matches!(
+        proto,
+        ProtoFilter::All | ProtoFilter::Udp | ProtoFilter::Udp6
+    ) {
         if let Ok(buf) = fetch_udp_table(AF_INET6.0 as u32) {
             let table = unsafe { &*buf.as_ptr().cast::<MIB_UDP6TABLE_OWNER_PID>() };
             let rows = unsafe {

@@ -20,7 +20,10 @@ const DEFAULT_NAMESPACE: &str = r"root\cimv2";
 const WMI_NAMESPACES: &[(&str, &str)] = &[
     (r"root\cimv2", "Default Win32/CIM classes"),
     (r"root\StandardCimv2", "MSFT_NetAdapter, firewall, SMB"),
-    (r"root\Microsoft\Windows\TaskScheduler", "MSFT_ScheduledTask"),
+    (
+        r"root\Microsoft\Windows\TaskScheduler",
+        "MSFT_ScheduledTask",
+    ),
     (r"root\SecurityCenter2", "Antivirus/firewall status"),
     (r"root\wmi", "Kernel/hardware WMI classes"),
     (r"root\default", "StdRegProv and system defaults"),
@@ -90,14 +93,22 @@ impl SimplePluginCommand for WmiQuery {
 
     fn signature(&self) -> Signature {
         Signature::build(SimplePluginCommand::name(self))
-            .required("wql", SyntaxShape::String, "WQL query (e.g. 'SELECT Name, ProcessId FROM Win32_Process').")
+            .required(
+                "wql",
+                SyntaxShape::String,
+                "WQL query (e.g. 'SELECT Name, ProcessId FROM Win32_Process').",
+            )
             .named(
                 "namespace",
                 SyntaxShape::String,
                 r"WMI namespace (default: root\cimv2).",
                 Some('n'),
             )
-            .switch("system", "Include WMI system properties (__CLASS, __PATH, etc.).", Some('s'))
+            .switch(
+                "system",
+                "Include WMI system properties (__CLASS, __PATH, etc.).",
+                Some('s'),
+            )
             .input_output_type(Type::Nothing, Type::table())
             .category(Category::System)
     }
@@ -157,7 +168,11 @@ impl SimplePluginCommand for WmiGet {
 
     fn signature(&self) -> Signature {
         Signature::build(SimplePluginCommand::name(self))
-            .required("class", SyntaxShape::String, "WMI class name (e.g. Win32_LogicalDisk, Win32_OperatingSystem).")
+            .required(
+                "class",
+                SyntaxShape::String,
+                "WMI class name (e.g. Win32_LogicalDisk, Win32_OperatingSystem).",
+            )
             .named(
                 "namespace",
                 SyntaxShape::String,
@@ -176,7 +191,11 @@ impl SimplePluginCommand for WmiGet {
                 "Optional list of property names to select.",
                 Some('p'),
             )
-            .switch("system", "Include WMI system properties (__CLASS, __PATH, etc.).", Some('s'))
+            .switch(
+                "system",
+                "Include WMI system properties (__CLASS, __PATH, etc.).",
+                Some('s'),
+            )
             .input_output_type(Type::Nothing, Type::table())
             .category(Category::System)
     }
@@ -256,7 +275,11 @@ impl SimplePluginCommand for WmiClasses {
 
     fn signature(&self) -> Signature {
         Signature::build(SimplePluginCommand::name(self))
-            .optional("filter", SyntaxShape::String, "Optional case-insensitive substring filter.")
+            .optional(
+                "filter",
+                SyntaxShape::String,
+                "Optional case-insensitive substring filter.",
+            )
             .named(
                 "namespace",
                 SyntaxShape::String,
@@ -354,6 +377,9 @@ mod tests {
             .into_value(nu_protocol::Span::test_data())
             .unwrap();
         let list = val.as_list().unwrap();
-        assert!(list.iter().any(|v| v.as_str() == Ok("Win32_OperatingSystem")));
+        assert!(
+            list.iter()
+                .any(|v| v.as_str() == Ok("Win32_OperatingSystem"))
+        );
     }
 }

@@ -332,4 +332,27 @@ mod tests {
             ]
         );
     }
+
+    #[test]
+    fn duplicate_event_data_keys_promote_to_list() {
+        let xml = r#"<Event>
+  <System><EventID>1</EventID></System>
+  <EventData>
+    <Data Name="Item">first</Data>
+    <Data Name="Item">second</Data>
+  </EventData>
+</Event>"#;
+        let val = parse_event_xml(xml).into_nu_value(None, false, None, Span::test_data());
+        let data = val
+            .as_record()
+            .unwrap()
+            .get("data")
+            .unwrap()
+            .as_record()
+            .unwrap();
+        let items = data.get("Item").unwrap().as_list().unwrap();
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].as_str().unwrap(), "first");
+        assert_eq!(items[1].as_str().unwrap(), "second");
+    }
 }
