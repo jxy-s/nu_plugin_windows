@@ -24,6 +24,8 @@ mod reg;
 mod svc;
 #[cfg(feature = "winerr")]
 mod winerr;
+#[cfg(feature = "winobj")]
+mod winobj;
 #[cfg(feature = "wmi")]
 mod wmi;
 pub mod win_util;
@@ -111,6 +113,8 @@ impl Plugin for WindowsPlugin {
         }
         #[cfg(feature = "winerr")]
         cmds.extend(winerr::commands());
+        #[cfg(feature = "winobj")]
+        cmds.extend(winobj::commands());
         #[cfg(feature = "wmi")]
         {
             cmds.push(Box::new(NamespaceCommand::new(
