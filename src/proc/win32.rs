@@ -14,8 +14,8 @@ use windows::Win32::Security::{
     TokenIntegrityLevel, TokenIsAppContainer, TokenPrivileges, TokenSessionId, TokenUser,
 };
 use windows::Win32::Storage::FileSystem::{
-    FILE_NAME_NORMALIZED, GETFINALPATHNAMEBYHANDLE_FLAGS, GetFinalPathNameByHandleW,
-    VOLUME_NAME_DOS,
+    FILE_TYPE_PIPE, FindFirstVolumeW, FindNextVolumeW, FindVolumeClose, GetFileType,
+    GetLogicalDrives, GetVolumePathNamesForVolumeNameW, QueryDosDeviceW,
 };
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, MODULEENTRY32W, Module32FirstW, Module32NextW, PROCESSENTRY32W,
@@ -30,7 +30,7 @@ use windows::core::{BOOL, PCWSTR, PWSTR};
 
 use crate::win_util::{
     AlignedBuf, NtQueryObject, NtQuerySystemInformation, UnicodeString, WinHandle, from_wide_slice,
-    last_win32_error, lookup_sid_account, sid_to_string, unicode_string_to_string,
+    last_win32_error, lookup_sid_account, sid_to_string, to_wide, unicode_string_to_string,
 };
 
 #[derive(Debug, Clone)]
@@ -513,15 +513,19 @@ fn query_unicode_object_info(handle: HANDLE, info_class: u32) -> Option<String> 
     if s.is_empty() { None } else { Some(s) }
 }
 
-/// Fixed-size context shared with the raw Win32 worker thread.
-/// Inside the request window, the worker performs only Win32 calls into `buf` (no Rust heap
-/// allocations or locks), so `TerminateThread` on timeout cannot corrupt Rust allocator state.
+/// Largest `OBJECT_NAME_INFORMATION`: a `UNICODE_STRING` header plus a maximum-length name.
+const OBJECT_NAME_BUF_WORDS: usize = (16 + 65536) / 8;
+
+/// Fixed-size context shared with the raw Win32 worker thread. The worker only makes system
+/// calls (`NtQueryObject`, event wait and set) that write into this context, so it never holds
+/// a heap or loader lock that `TerminateThread` could orphan. Do not call Win32 path helpers
+/// such as `GetFinalPathNameByHandleW` here: they allocate from the process heap.
 struct FilePathWorkerCtx {
     start_event: HANDLE,
     done_event: HANDLE,
     target_handle: usize,
-    out_len: u32,
-    buf: [u16; 4096],
+    status: i32,
+    buf: [u64; OBJECT_NAME_BUF_WORDS],
 }
 
 unsafe extern "system" fn file_path_worker_proc(param: *mut c_void) -> u32 {
@@ -536,8 +540,16 @@ unsafe extern "system" fn file_path_worker_proc(param: *mut c_void) -> u32 {
             break;
         }
         let h = HANDLE(ctx.target_handle as *mut c_void);
-        let flags = GETFINALPATHNAMEBYHANDLE_FLAGS(FILE_NAME_NORMALIZED.0 | VOLUME_NAME_DOS.0);
-        ctx.out_len = unsafe { GetFinalPathNameByHandleW(h, &mut ctx.buf, flags) };
+        let mut ret_len = 0u32;
+        ctx.status = unsafe {
+            NtQueryObject(
+                h,
+                OBJECT_NAME_INFORMATION,
+                ctx.buf.as_mut_ptr().cast::<c_void>(),
+                std::mem::size_of_val(&ctx.buf) as u32,
+                &mut ret_len,
+            )
+        };
         unsafe {
             let _ = SetEvent(ctx.done_event);
         }
@@ -561,8 +573,8 @@ impl FilePathWorker {
             start_event,
             done_event,
             target_handle: 0,
-            out_len: 0,
-            buf: [0u16; 4096],
+            status: 0,
+            buf: [0u64; OBJECT_NAME_BUF_WORDS],
         }));
         Some(Self { ctx, thread: None })
     }
@@ -601,18 +613,20 @@ impl FilePathWorker {
         true
     }
 
-    fn query(&mut self, handle: HANDLE) -> Option<String> {
+    /// Returns the handle's NT object name, or `None` if the query fails or does not finish in
+    /// time (a synchronous file object with pending I/O blocks name queries indefinitely).
+    fn query(&mut self, handle: HANDLE, timeout_ms: u32) -> Option<String> {
         if !self.ensure_thread() {
             return None;
         }
         let ctx = unsafe { &mut *self.ctx };
         ctx.target_handle = handle.0 as usize;
-        ctx.out_len = 0;
+        ctx.status = -1;
 
         unsafe {
             let _ = SetEvent(ctx.start_event);
         }
-        let wait = unsafe { WaitForSingleObject(ctx.done_event, 50) };
+        let wait = unsafe { WaitForSingleObject(ctx.done_event, timeout_ms) };
         if wait != WAIT_OBJECT_0 {
             if let Some(th) = self.thread.take() {
                 unsafe {
@@ -624,29 +638,118 @@ impl FilePathWorker {
             return None;
         }
 
-        let len = ctx.out_len as usize;
-        if len > 0 && len < ctx.buf.len() {
-            let s = from_wide_slice(&ctx.buf[..len]);
-            Some(s.strip_prefix(r"\\?\").unwrap_or(&s).to_string())
-        } else {
-            None
+        if ctx.status < 0 {
+            return None;
         }
+        let us = unsafe { &*ctx.buf.as_ptr().cast::<UnicodeString>() };
+        let s = unicode_string_to_string(us);
+        if s.is_empty() { None } else { Some(s) }
     }
 }
 
-/// Resolve a `File` handle path using a raw Win32 worker thread terminated on timeout (System Informer pattern).
-fn resolve_file_handle_name(handle: HANDLE, granted_access: u32) -> Option<String> {
-    if matches!(
-        granted_access,
-        0x0012_019F | 0x001A_019F | 0x0012_0189 | 0x0016_019F | 0x0010_0000
-    ) {
+/// Maps NT device names (`\Device\HarddiskVolume3`) to where they are mounted: a drive letter
+/// (`C:`) or, for a volume with no letter, its mount folder (`C:\mnt\data`).
+struct DosDeviceMap(Vec<(String, String)>);
+
+fn query_dos_device(name: &str) -> Option<String> {
+    let name_wide = to_wide(name);
+    let mut target = [0u16; 512];
+    let len = unsafe { QueryDosDeviceW(PCWSTR(name_wide.as_ptr()), Some(&mut target)) };
+    if len == 0 {
         return None;
     }
+    let device = from_wide_slice(&target);
+    device.starts_with(r"\Device\").then_some(device)
+}
 
+impl DosDeviceMap {
+    fn query() -> Self {
+        let mut devices = Vec::new();
+        let mask = unsafe { GetLogicalDrives() };
+        for i in 0..26u8 {
+            if mask & (1 << i) == 0 {
+                continue;
+            }
+            let drive = format!("{}:", (b'A' + i) as char);
+            if let Some(device) = query_dos_device(&drive) {
+                devices.push((device, drive));
+            }
+        }
+
+        let mut volume = [0u16; 64];
+        if let Ok(find) = unsafe { FindFirstVolumeW(&mut volume) } {
+            loop {
+                // `\\?\Volume{GUID}\`; the device lookup wants the bare `Volume{GUID}`.
+                let volume_name = from_wide_slice(&volume);
+                let device = volume_name
+                    .strip_prefix(r"\\?\")
+                    .and_then(|v| v.strip_suffix('\\'))
+                    .and_then(query_dos_device);
+                if let Some(device) = device
+                    && !devices.iter().any(|(known, _)| *known == device)
+                {
+                    let mut paths = [0u16; 1024];
+                    let mut len = 0u32;
+                    let mounted = unsafe {
+                        GetVolumePathNamesForVolumeNameW(
+                            PCWSTR(volume.as_ptr()),
+                            Some(&mut paths),
+                            &mut len,
+                        )
+                    };
+                    let mount = from_wide_slice(&paths);
+                    if mounted.is_ok() && !mount.is_empty() {
+                        devices.push((device, mount.trim_end_matches('\\').to_string()));
+                    }
+                }
+                if unsafe { FindNextVolumeW(find, &mut volume) }.is_err() {
+                    break;
+                }
+            }
+            unsafe {
+                let _ = FindVolumeClose(find);
+            }
+        }
+        Self(devices)
+    }
+
+    /// Rewrites an NT path to a drive-letter, mount-folder or UNC path. Paths on devices with neither form
+    /// (pipes, mailslots, raw devices) are returned unchanged.
+    fn to_dos_path(&self, nt_path: &str) -> String {
+        if let Some(rest) = nt_path.strip_prefix(r"\Device\Mup\") {
+            return format!(r"\\{rest}");
+        }
+        for (device, drive) in &self.0 {
+            if let Some(head) = nt_path.get(..device.len())
+                && head.eq_ignore_ascii_case(device)
+            {
+                let rest = &nt_path[device.len()..];
+                if rest.is_empty() || rest.starts_with('\\') {
+                    return format!("{drive}{rest}");
+                }
+            }
+        }
+        nt_path.to_string()
+    }
+}
+
+/// Resolve a `File` handle's name on a raw Win32 worker thread that is terminated on timeout
+/// (System Informer pattern). The name is the path the file was opened by, so it can contain
+/// 8.3 short components.
+fn resolve_file_handle_name(handle: HANDLE, devices: &DosDeviceMap) -> Option<String> {
+    // GetFileType reads DeviceObject->DeviceType without acquiring FileObject->Lock,
+    // so it never blocks. Use a short timeout on pipes since hung synchronous pipes
+    // are the main source of NtQueryObject stalls.
+    let timeout_ms = if unsafe { GetFileType(handle) } == FILE_TYPE_PIPE {
+        5
+    } else {
+        50
+    };
     static WORKER: OnceLock<Mutex<Option<FilePathWorker>>> = OnceLock::new();
     let lock = WORKER.get_or_init(|| Mutex::new(FilePathWorker::new()));
     let mut guard = lock.lock().ok()?;
-    guard.as_mut()?.query(handle)
+    let nt_path = guard.as_mut()?.query(handle, timeout_ms)?;
+    Some(devices.to_dos_path(&nt_path))
 }
 
 /// Query a raw `SystemExtendedHandleInformation` snapshot buffer.
@@ -701,6 +804,7 @@ pub fn list_handles(opts: &HandleQueryOptions) -> Result<Vec<HandleInfo>, String
     let name_needle = opts.name_filter.as_ref().map(|s| s.to_ascii_lowercase());
     let resolve_files =
         opts.resolve_files || name_needle.is_some() || type_needle.as_deref() == Some("file");
+    let devices = DosDeviceMap::query();
 
     let header = unsafe { &*buf.as_ptr().cast::<SystemHandleInformationEx>() };
     let count = header.number_of_handles;
@@ -781,7 +885,7 @@ pub fn list_handles(opts: &HandleQueryOptions) -> Result<Vec<HandleInfo>, String
         let name = match inspect_handle {
             Some(h) if obj_type == "File" => {
                 if resolve_files {
-                    resolve_file_handle_name(h, entry.granted_access)
+                    resolve_file_handle_name(h, &devices)
                 } else {
                     None
                 }
@@ -849,7 +953,7 @@ pub fn close_remote_handle(
         }
     }
 
-    let Some((live_obj, live_type_idx, granted_access)) = found else {
+    let Some((live_obj, live_type_idx, _granted_access)) = found else {
         return Err(format!(
             "handle {handle_val:#X} no longer exists in PID {pid}"
         ));
@@ -896,19 +1000,23 @@ pub fn close_remote_handle(
                 DUPLICATE_HANDLE_OPTIONS(0),
             )
         };
-        if dup_ok.is_ok() {
-            let dup_guard = WinHandle(dup);
-            let live_name = if live_type == Some("File") {
-                resolve_file_handle_name(dup_guard.0, granted_access)
-            } else {
-                query_unicode_object_info(dup_guard.0, OBJECT_NAME_INFORMATION)
-            };
-            if live_name.as_deref() != Some(want_name) {
-                return Err(format!(
-                    "handle {handle_val:#X} in PID {pid} name changed (expected '{want_name}', found '{}')",
-                    live_name.as_deref().unwrap_or("<none>")
-                ));
-            }
+        if dup_ok.is_err() {
+            return Err(format!(
+                "cannot verify handle {handle_val:#X} in PID {pid} still names '{want_name}' (duplicate failed: {})",
+                windows::core::Error::from(last_win32_error())
+            ));
+        }
+        let dup_guard = WinHandle(dup);
+        let live_name = if live_type == Some("File") {
+            resolve_file_handle_name(dup_guard.0, &DosDeviceMap::query())
+        } else {
+            query_unicode_object_info(dup_guard.0, OBJECT_NAME_INFORMATION)
+        };
+        if live_name.as_deref() != Some(want_name) {
+            return Err(format!(
+                "handle {handle_val:#X} in PID {pid} name changed (expected '{want_name}', found '{}')",
+                live_name.as_deref().unwrap_or("<none>")
+            ));
         }
     }
 
@@ -933,4 +1041,34 @@ pub fn close_remote_handle(
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::DosDeviceMap;
+
+    #[test]
+    fn dos_device_map_rewrites_drive_and_unc_paths() {
+        let map = DosDeviceMap(vec![
+            (r"\Device\HarddiskVolume3".to_string(), "C:".to_string()),
+            (r"\Device\HarddiskVolume30".to_string(), "D:".to_string()),
+        ]);
+        assert_eq!(
+            map.to_dos_path(r"\Device\HarddiskVolume3\Windows\win.ini"),
+            r"C:\Windows\win.ini"
+        );
+        assert_eq!(
+            map.to_dos_path(r"\Device\HarddiskVolume30\data"),
+            r"D:\data"
+        );
+        assert_eq!(map.to_dos_path(r"\Device\HarddiskVolume3"), "C:");
+        assert_eq!(
+            map.to_dos_path(r"\Device\Mup\server\share\file.txt"),
+            r"\\server\share\file.txt"
+        );
+        assert_eq!(
+            map.to_dos_path(r"\Device\NamedPipe\mojo.1234"),
+            r"\Device\NamedPipe\mojo.1234"
+        );
+    }
 }
