@@ -45,6 +45,7 @@ evtx query System --level error | first 10
 pe sig C:\Windows\System32\ntdll.dll
 wmi get Win32_LogicalDisk -f 'DriveType = 3' -p [DeviceID Size FreeSpace]
 ps | where pid == $nu.pid | proc enrich | clip
+proc handles -f locked.txt | proc close-handle
 ```
 
 External Windows executables shadowed by plugin commands remain accessible via `^` (e.g. `^reg`, `^clip`).
