@@ -1,12 +1,10 @@
 use std::collections::HashMap;
 use std::ffi::c_void;
-use std::sync::{Mutex, OnceLock, mpsc};
-use std::thread;
-use std::time::Duration;
+use std::sync::{Mutex, OnceLock};
 
 use windows::Win32::Foundation::{
     CloseHandle, DUPLICATE_CLOSE_SOURCE, DUPLICATE_HANDLE_OPTIONS, DuplicateHandle, HANDLE, HLOCAL,
-    INVALID_HANDLE_VALUE, LocalFree, WIN32_ERROR,
+    INVALID_HANDLE_VALUE, LocalFree, WAIT_OBJECT_0, WIN32_ERROR,
 };
 use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
 use windows::Win32::Security::{
@@ -27,8 +25,9 @@ use windows::Win32::System::Diagnostics::ToolHelp::{
 };
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows::Win32::System::Threading::{
-    GetCurrentProcess, IsWow64Process, OpenProcess, OpenProcessToken, PROCESS_DUP_HANDLE,
-    PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+    CreateEventW, CreateThread, GetCurrentProcess, INFINITE, IsWow64Process, OpenProcess,
+    OpenProcessToken, PROCESS_DUP_HANDLE, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    QueryFullProcessImageNameW, ResetEvent, SetEvent, TerminateThread, WaitForSingleObject,
 };
 use windows::core::{BOOL, PCSTR, PCWSTR, PWSTR};
 
@@ -606,45 +605,129 @@ fn query_unicode_object_info(
     if s.is_empty() { None } else { Some(s) }
 }
 
-/// Reusable worker thread for `GetFinalPathNameByHandleW`; replaced only if a blocking pipe hangs it.
-struct FilePathWorker {
-    tx: mpsc::SyncSender<(usize, mpsc::SyncSender<Option<String>>)>,
+/// Fixed-size context shared with the raw Win32 worker thread.
+/// Inside the request window, the worker performs only Win32 calls into `buf` (no Rust heap
+/// allocations or locks), so `TerminateThread` on timeout cannot corrupt Rust allocator state.
+struct FilePathWorkerCtx {
+    start_event: HANDLE,
+    done_event: HANDLE,
+    target_handle: usize,
+    out_len: u32,
+    buf: [u16; 4096],
 }
+
+unsafe extern "system" fn file_path_worker_proc(param: *mut c_void) -> u32 {
+    let ctx = unsafe { &mut *param.cast::<FilePathWorkerCtx>() };
+    // Signal initialization complete.
+    unsafe {
+        let _ = SetEvent(ctx.done_event);
+    }
+    loop {
+        let wait = unsafe { WaitForSingleObject(ctx.start_event, INFINITE) };
+        if wait != WAIT_OBJECT_0 {
+            break;
+        }
+        let h = HANDLE(ctx.target_handle as *mut c_void);
+        let flags = GETFINALPATHNAMEBYHANDLE_FLAGS(FILE_NAME_NORMALIZED.0 | VOLUME_NAME_DOS.0);
+        ctx.out_len = unsafe { GetFinalPathNameByHandleW(h, &mut ctx.buf, flags) };
+        unsafe {
+            let _ = SetEvent(ctx.done_event);
+        }
+    }
+    0
+}
+
+struct FilePathWorker {
+    ctx: *mut FilePathWorkerCtx,
+    thread: Option<HANDLE>,
+}
+
+// SAFETY: Access to `FilePathWorker` is serialized behind a static `Mutex`.
+unsafe impl Send for FilePathWorker {}
 
 impl FilePathWorker {
-    fn spawn() -> Self {
-        let (tx, rx) = mpsc::sync_channel::<(usize, mpsc::SyncSender<Option<String>>)>(0);
-        thread::spawn(move || {
-            let mut buf = vec![0u16; 4096];
-            while let Ok((raw, reply)) = rx.recv() {
-                let h = HANDLE(raw as *mut c_void);
-                let flags =
-                    GETFINALPATHNAMEBYHANDLE_FLAGS(FILE_NAME_NORMALIZED.0 | VOLUME_NAME_DOS.0);
-                let len = unsafe { GetFinalPathNameByHandleW(h, &mut buf, flags) };
-                let res = if len > 0 && (len as usize) < buf.len() {
-                    let s = from_wide_slice(&buf[..len as usize]);
-                    Some(s.strip_prefix(r"\\?\").unwrap_or(&s).to_string())
-                } else {
-                    None
-                };
-                let _ = reply.send(res);
-            }
-        });
-        Self { tx }
+    fn new() -> Option<Self> {
+        let start_event = unsafe { CreateEventW(None, false, false, PCWSTR::null()).ok()? };
+        let done_event = unsafe { CreateEventW(None, false, false, PCWSTR::null()).ok()? };
+        let ctx = Box::into_raw(Box::new(FilePathWorkerCtx {
+            start_event,
+            done_event,
+            target_handle: 0,
+            out_len: 0,
+            buf: [0u16; 4096],
+        }));
+        Some(Self { ctx, thread: None })
     }
 
-    fn query(&self, handle: HANDLE) -> Result<Option<String>, ()> {
-        let (rtx, rrx) = mpsc::sync_channel(1);
-        if self.tx.send((handle.0 as usize, rtx)).is_err() {
-            return Err(());
+    fn ensure_thread(&mut self) -> bool {
+        if self.thread.is_some() {
+            return true;
         }
-        rrx.recv_timeout(Duration::from_millis(50)).map_err(|_| ())
+        let ctx = unsafe { &mut *self.ctx };
+        unsafe {
+            let _ = ResetEvent(ctx.start_event);
+            let _ = ResetEvent(ctx.done_event);
+        }
+        let Ok(th) = (unsafe {
+            CreateThread(
+                None,
+                32 * 1024,
+                Some(file_path_worker_proc),
+                Some(self.ctx.cast::<c_void>()),
+                windows::Win32::System::Threading::THREAD_CREATION_FLAGS(0),
+                None,
+            )
+        }) else {
+            return false;
+        };
+        let init_wait = unsafe { WaitForSingleObject(ctx.done_event, 1000) };
+        if init_wait != WAIT_OBJECT_0 {
+            unsafe {
+                let _ = TerminateThread(th, 1);
+                let _ = WaitForSingleObject(th, INFINITE);
+                let _ = CloseHandle(th);
+            }
+            return false;
+        }
+        self.thread = Some(th);
+        true
+    }
+
+    fn query(&mut self, handle: HANDLE) -> Option<String> {
+        if !self.ensure_thread() {
+            return None;
+        }
+        let ctx = unsafe { &mut *self.ctx };
+        ctx.target_handle = handle.0 as usize;
+        ctx.out_len = 0;
+
+        unsafe {
+            let _ = SetEvent(ctx.start_event);
+        }
+        let wait = unsafe { WaitForSingleObject(ctx.done_event, 50) };
+        if wait != WAIT_OBJECT_0 {
+            if let Some(th) = self.thread.take() {
+                unsafe {
+                    let _ = TerminateThread(th, 1);
+                    let _ = WaitForSingleObject(th, INFINITE);
+                    let _ = CloseHandle(th);
+                }
+            }
+            return None;
+        }
+
+        let len = ctx.out_len as usize;
+        if len > 0 && len < ctx.buf.len() {
+            let s = from_wide_slice(&ctx.buf[..len]);
+            Some(s.strip_prefix(r"\\?\").unwrap_or(&s).to_string())
+        } else {
+            None
+        }
     }
 }
 
-/// Resolve a `File` handle path using a single reusable worker thread (replaced on hang).
+/// Resolve a `File` handle path using a raw Win32 worker thread terminated on timeout (System Informer pattern).
 fn resolve_file_handle_name(handle: HANDLE, granted_access: u32) -> Option<String> {
-    // Classic Win32 pipe access masks that frequently block indefinitely on name queries.
     if matches!(
         granted_access,
         0x0012_019F | 0x001A_019F | 0x0012_0189 | 0x0016_019F | 0x0010_0000
@@ -652,16 +735,10 @@ fn resolve_file_handle_name(handle: HANDLE, granted_access: u32) -> Option<Strin
         return None;
     }
 
-    static WORKER: OnceLock<Mutex<FilePathWorker>> = OnceLock::new();
-    let lock = WORKER.get_or_init(|| Mutex::new(FilePathWorker::spawn()));
+    static WORKER: OnceLock<Mutex<Option<FilePathWorker>>> = OnceLock::new();
+    let lock = WORKER.get_or_init(|| Mutex::new(FilePathWorker::new()));
     let mut guard = lock.lock().ok()?;
-    match guard.query(handle) {
-        Ok(res) => res,
-        Err(()) => {
-            *guard = FilePathWorker::spawn();
-            None
-        }
-    }
+    guard.as_mut()?.query(handle)
 }
 
 /// Query a raw `SystemExtendedHandleInformation` snapshot buffer.
@@ -848,12 +925,14 @@ pub fn list_handles(opts: &HandleQueryOptions) -> Result<Vec<HandleInfo>, String
 }
 
 /// Verify `(pid, handle_val)` still exists in a fresh kernel snapshot and matches any expected
-/// object address / type before closing it with `DuplicateHandle(..., DUPLICATE_CLOSE_SOURCE)`.
+/// object address, type, and (when unelevated / object address is 0) live handle name before
+/// closing it with `DuplicateHandle(..., DUPLICATE_CLOSE_SOURCE)`.
 pub fn close_remote_handle(
     pid: u32,
     handle_val: u64,
     expected_object: Option<u64>,
     expected_type: Option<&str>,
+    expected_name: Option<&str>,
 ) -> Result<(), String> {
     if pid == std::process::id() {
         return Err("refusing to close a handle in the plugin's own process".into());
@@ -869,30 +948,39 @@ pub fn close_remote_handle(
     for i in 0..count {
         let entry = unsafe { &*base_ptr.add(i) };
         if entry.unique_process_id == pid as usize && entry.handle_value == handle_val as usize {
-            found = Some((entry.object as u64, entry.object_type_index));
+            found = Some((
+                entry.object as u64,
+                entry.object_type_index,
+                entry.granted_access,
+            ));
             break;
         }
     }
 
-    let Some((live_obj, live_type_idx)) = found else {
+    let Some((live_obj, live_type_idx, granted_access)) = found else {
         return Err(format!(
             "handle {handle_val:#X} no longer exists in PID {pid}"
         ));
     };
 
-    if let Some(want_obj) = expected_object {
-        if want_obj != 0 && live_obj != 0 && live_obj != want_obj {
-            return Err(format!(
-                "handle {handle_val:#X} in PID {pid} was reused (expected object {want_obj:#018X}, found {live_obj:#018X})"
-            ));
-        }
-    }
-
-    if let Some(want_type) = expected_type {
-        if let Some(live_type) = types.get(&live_type_idx) {
-            if !live_type.eq_ignore_ascii_case(want_type) {
+    let obj_verified = match expected_object {
+        Some(want_obj) if want_obj != 0 && live_obj != 0 => {
+            if live_obj != want_obj {
                 return Err(format!(
-                    "handle {handle_val:#X} in PID {pid} type changed (expected '{want_type}', found '{live_type}')"
+                    "handle {handle_val:#X} in PID {pid} was reused (expected object {want_obj:#018X}, found {live_obj:#018X})"
+                ));
+            }
+            true
+        }
+        _ => false,
+    };
+
+    let live_type = types.get(&live_type_idx).map(String::as_str);
+    if let Some(want_type) = expected_type {
+        if let Some(lt) = live_type {
+            if !lt.eq_ignore_ascii_case(want_type) {
+                return Err(format!(
+                    "handle {handle_val:#X} in PID {pid} type changed (expected '{want_type}', found '{lt}')"
                 ));
             }
         }
@@ -901,6 +989,48 @@ pub fn close_remote_handle(
     let proc_raw = unsafe { OpenProcess(PROCESS_DUP_HANDLE, false, pid) }
         .map_err(|e| format!("failed to open PID {pid} with PROCESS_DUP_HANDLE: {e}"))?;
     let proc_guard = WinHandle(proc_raw);
+
+    // Unelevated, the kernel zeros `entry.object`. Re-resolve and compare the live name when available.
+    if !obj_verified {
+        if let Some(want_name) = expected_name {
+            let current_proc = unsafe { GetCurrentProcess() };
+            let mut dup = HANDLE::default();
+            let dup_ok = unsafe {
+                DuplicateHandle(
+                    proc_guard.0,
+                    HANDLE(handle_val as *mut c_void),
+                    current_proc,
+                    &mut dup,
+                    0,
+                    false,
+                    DUPLICATE_HANDLE_OPTIONS(0),
+                )
+            };
+            if dup_ok.is_ok() {
+                let dup_guard = WinHandle(dup);
+                let live_name = if live_type == Some("File") {
+                    resolve_file_handle_name(dup_guard.0, granted_access)
+                } else {
+                    let ntdll_wide = to_wide("ntdll.dll");
+                    unsafe { GetModuleHandleW(PCWSTR(ntdll_wide.as_ptr())) }
+                        .ok()
+                        .and_then(|ntdll| unsafe {
+                            GetProcAddress(ntdll, PCSTR(c"NtQueryObject".as_ptr().cast()))
+                        })
+                        .and_then(|p| {
+                            let nt_qo: NtQueryObjectFn = unsafe { std::mem::transmute(p) };
+                            query_unicode_object_info(nt_qo, dup_guard.0, OBJECT_NAME_INFORMATION)
+                        })
+                };
+                if live_name.as_deref() != Some(want_name) {
+                    return Err(format!(
+                        "handle {handle_val:#X} in PID {pid} name changed (expected '{want_name}', found '{}')",
+                        live_name.as_deref().unwrap_or("<none>")
+                    ));
+                }
+            }
+        }
+    }
 
     let ok = unsafe {
         DuplicateHandle(

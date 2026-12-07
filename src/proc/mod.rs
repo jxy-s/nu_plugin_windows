@@ -524,7 +524,7 @@ impl SimplePluginCommand for ProcCloseHandle {
                     .with_label("provide a handle value (e.g. 0x1A4)", span)
             })?;
             let handle_val = parse_handle_value(&handle_arg)?;
-            close_remote_handle(pid, handle_val, None, None)
+            close_remote_handle(pid, handle_val, None, None, None)
                 .map_err(|msg| LabeledError::new(msg).with_label("failed to close handle", span))?;
             return Ok(Value::record(
                 record! {
@@ -560,8 +560,9 @@ impl SimplePluginCommand for ProcCloseHandle {
             let handle_num = parse_handle_value(h_val)?;
             let expected_obj = rec.get("object").and_then(|v| parse_handle_value(v).ok());
             let expected_type = rec.get("type").and_then(|v| v.as_str().ok());
+            let expected_name = rec.get("name").and_then(|v| v.as_str().ok());
 
-            match close_remote_handle(pid, handle_num, expected_obj, expected_type) {
+            match close_remote_handle(pid, handle_num, expected_obj, expected_type, expected_name) {
                 Ok(()) => Ok(Value::record(
                     record! {
                         "pid" => Value::int(pid as i64, span),
@@ -768,5 +769,80 @@ mod tests {
             test.eval(&format!("proc handles {pid} | first 2 | proc close-handle"))
                 .is_err()
         );
+    }
+
+    #[test]
+    fn proc_close_handle_checks_name_when_object_is_zero() {
+        use std::process::{Command, Stdio};
+
+        let tmp_name = format!(
+            "nu_plugin_windows_close_handle_test_{}.tmp",
+            std::process::id()
+        );
+        let tmp_path = std::env::temp_dir().join(&tmp_name);
+        let file = std::fs::File::create(&tmp_path).expect("create temp file");
+
+        let mut child = Command::new("ping.exe")
+            .args(["-n", "30", "127.0.0.1"])
+            .stdout(Stdio::from(file))
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn ping.exe");
+        let child_pid = child.id();
+
+        let result = (|| {
+            // Find the temp file handle in the child process.
+            let opts = super::win32::HandleQueryOptions {
+                pid: Some(child_pid),
+                type_filter: Some("File".to_string()),
+                name_filter: None,
+                resolve_files: true,
+            };
+            let mut found = None;
+            for _ in 0..20 {
+                if let Ok(handles) = super::win32::list_handles(&opts) {
+                    if let Some(h) = handles.into_iter().find(|h| {
+                        h.name
+                            .as_deref()
+                            .map(|n| n.to_ascii_lowercase().contains(&tmp_name.to_ascii_lowercase()))
+                            .unwrap_or(false)
+                    }) {
+                        found = Some(h);
+                        break;
+                    }
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            let target = found.expect("child process should hold temp file handle");
+            let target_name = target.name.as_deref().expect("target handle should have a name");
+
+            // With object=0 (unelevated snapshot), a mismatched name must be rejected.
+            let mismatch = super::win32::close_remote_handle(
+                child_pid,
+                target.handle,
+                Some(0),
+                Some("File"),
+                Some("C:\\definitely\\not\\this\\file.tmp"),
+            );
+            assert!(
+                mismatch.is_err(),
+                "expected mismatch error when object==0 and name differs"
+            );
+
+            // Matching name must succeed and close the handle.
+            super::win32::close_remote_handle(
+                child_pid,
+                target.handle,
+                Some(0),
+                Some("File"),
+                Some(target_name),
+            )
+            .expect("closing matching handle should succeed");
+        })();
+
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = std::fs::remove_file(&tmp_path);
+        result
     }
 }
