@@ -344,6 +344,7 @@ fn read_safearray_element(
     cim_type: i32,
     span: Span,
 ) -> Value {
+    let base_cim = cim_type & 0x0FFF;
     unsafe {
         match vt {
             VT_BSTR => {
@@ -365,7 +366,12 @@ fn read_safearray_element(
             VT_I1 => {
                 let mut v = 0i8;
                 if SafeArrayGetElement(psa, &idx, (&mut v as *mut i8).cast::<c_void>()).is_ok() {
-                    return Value::int(v as i64, span);
+                    let n = if base_cim == CIM_UINT8.0 {
+                        (v as u8) as i64
+                    } else {
+                        v as i64
+                    };
+                    return Value::int(n, span);
                 }
             }
             VT_UI1 => {
@@ -377,7 +383,12 @@ fn read_safearray_element(
             VT_I2 => {
                 let mut v = 0i16;
                 if SafeArrayGetElement(psa, &idx, (&mut v as *mut i16).cast::<c_void>()).is_ok() {
-                    return Value::int(v as i64, span);
+                    let n = if base_cim == CIM_UINT16.0 {
+                        (v as u16) as i64
+                    } else {
+                        v as i64
+                    };
+                    return Value::int(n, span);
                 }
             }
             VT_UI2 => {
@@ -389,7 +400,12 @@ fn read_safearray_element(
             VT_I4 | VT_INT => {
                 let mut v = 0i32;
                 if SafeArrayGetElement(psa, &idx, (&mut v as *mut i32).cast::<c_void>()).is_ok() {
-                    return Value::int(v as i64, span);
+                    let n = if base_cim == CIM_UINT32.0 {
+                        (v as u32) as i64
+                    } else {
+                        v as i64
+                    };
+                    return Value::int(n, span);
                 }
             }
             VT_UI4 | VT_UINT => {
@@ -466,5 +482,28 @@ mod tests {
         let dt = parse_dmtf_datetime("20261206142834.123456-420").unwrap();
         assert_eq!(dt.offset().local_minus_utc(), -420 * 60);
         assert!(parse_dmtf_datetime("20261206142834.******+000").is_none());
+    }
+
+    #[test]
+    fn unsigned_int_safearray_respects_cim_type() {
+        use windows::Win32::System::Ole::{
+            SafeArrayCreateVector, SafeArrayDestroy, SafeArrayPutElement,
+        };
+        unsafe {
+            let psa = SafeArrayCreateVector(VT_I4, 0, 1);
+            assert!(!psa.is_null());
+            let mut val: i32 = -1_048_576; // 0xFFF0_0000 as u32 = 4293918720
+            let idx = 0i32;
+            SafeArrayPutElement(psa, &idx, (&mut val as *mut i32).cast::<c_void>()).unwrap();
+            let span = Span::test_data();
+
+            let unsigned = safearray_to_nu_value(psa, CIM_UINT32.0 | 0x2000, span);
+            assert_eq!(unsigned.as_list().unwrap()[0].as_int().unwrap(), 4_293_918_720);
+
+            let signed = safearray_to_nu_value(psa, 0x2000, span);
+            assert_eq!(signed.as_list().unwrap()[0].as_int().unwrap(), -1_048_576);
+
+            let _ = SafeArrayDestroy(psa);
+        }
     }
 }
