@@ -21,8 +21,8 @@ use windows::Win32::Security::Cryptography::{
 };
 use windows::Win32::Security::WinTrust::{
     WINTRUST_ACTION_GENERIC_VERIFY_V2, WINTRUST_CATALOG_INFO, WINTRUST_DATA, WINTRUST_DATA_0,
-    WINTRUST_FILE_INFO, WTD_CHOICE_CATALOG, WTD_CHOICE_FILE, WTD_REVOKE_NONE,
-    WTD_STATEACTION_CLOSE, WTD_STATEACTION_VERIFY, WTD_UI_NONE, WinVerifyTrust,
+    WINTRUST_FILE_INFO, WTD_CACHE_ONLY_URL_RETRIEVAL, WTD_CHOICE_CATALOG, WTD_CHOICE_FILE,
+    WTD_REVOKE_NONE, WTD_STATEACTION_CLOSE, WTD_STATEACTION_VERIFY, WTD_UI_NONE, WinVerifyTrust,
 };
 use windows::Win32::Storage::FileSystem::{
     CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, OPEN_EXISTING,
@@ -117,6 +117,7 @@ fn verify_embedded(path_wide: &[u16]) -> i32 {
             pFile: &mut file_info,
         },
         dwStateAction: WTD_STATEACTION_VERIFY,
+        dwProvFlags: WTD_CACHE_ONLY_URL_RETRIEVAL,
         ..Default::default()
     };
 
@@ -243,6 +244,7 @@ fn verify_catalog(path_wide: &[u16]) -> Option<(i32, String)> {
         hMemberFile: file,
         pbCalculatedFileHash: hash.as_mut_ptr(),
         cbCalculatedFileHash: hash.len() as u32,
+        hCatAdmin: cat_admin,
         ..Default::default()
     };
 
@@ -255,6 +257,7 @@ fn verify_catalog(path_wide: &[u16]) -> Option<(i32, String)> {
             pCatalog: &mut wtd_cat,
         },
         dwStateAction: WTD_STATEACTION_VERIFY,
+        dwProvFlags: WTD_CACHE_ONLY_URL_RETRIEVAL,
         ..Default::default()
     };
 

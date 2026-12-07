@@ -1,6 +1,7 @@
 mod win32;
 mod xml;
 
+use std::path::Path;
 use std::sync::OnceLock;
 
 use nu_plugin::{
@@ -63,13 +64,24 @@ pub fn commands() -> Vec<Box<dyn PluginCommand<Plugin = WindowsPlugin>>> {
 
 /// Build an XPath filter from optional `--xpath`, `--id`, `--level`, and `--provider` flags.
 fn build_xpath(call: &EvaluatedCall, span: Span) -> Result<String, LabeledError> {
-    if let Some(xpath) = call.get_flag::<String>("xpath")? {
+    let raw_xpath = call.get_flag::<String>("xpath")?;
+    let id = call.get_flag::<i64>("id")?;
+    let level_val = call.get_flag_value("level");
+    let provider = call.get_flag::<String>("provider")?;
+
+    if let Some(xpath) = raw_xpath {
+        if id.is_some() || level_val.is_some() || provider.is_some() {
+            return Err(LabeledError::new(
+                "--xpath cannot be combined with --id, --level, or --provider",
+            )
+            .with_label("conflicting filter flags", span));
+        }
         return Ok(xpath);
     }
 
     let mut clauses = Vec::new();
 
-    if let Some(id) = call.get_flag::<i64>("id")? {
+    if let Some(id) = id {
         if id < 0 {
             return Err(LabeledError::new("--id must be non-negative")
                 .with_label("invalid event id", span));
@@ -77,7 +89,7 @@ fn build_xpath(call: &EvaluatedCall, span: Span) -> Result<String, LabeledError>
         clauses.push(format!("EventID={id}"));
     }
 
-    if let Some(level_val) = call.get_flag_value("level") {
+    if let Some(level_val) = level_val {
         let lspan = level_val.span();
         let s = level_val.coerce_into_string().map_err(|_| {
             LabeledError::new("invalid --level flag")
@@ -85,10 +97,14 @@ fn build_xpath(call: &EvaluatedCall, span: Span) -> Result<String, LabeledError>
         })?;
         let num = parse_level_str(&s)
             .map_err(|msg| LabeledError::new(msg).with_label("invalid level", lspan))?;
-        clauses.push(format!("Level={num}"));
+        if num == 4 {
+            clauses.push("(Level=4 or Level=0)".into());
+        } else {
+            clauses.push(format!("Level={num}"));
+        }
     }
 
-    if let Some(provider) = call.get_flag::<String>("provider")? {
+    if let Some(provider) = provider {
         let escaped = provider.replace('\'', "&apos;");
         clauses.push(format!("Provider[@Name='{escaped}']"));
     }
@@ -205,10 +221,24 @@ impl PluginCommand for EvtxQuery {
         _input: PipelineData,
     ) -> Result<PipelineData, LabeledError> {
         let span = call.head;
-        let source: String = call.req(0)?;
+        let source_raw: String = call.req(0)?;
         let source_span = call.nth(0).map(|v| v.span()).unwrap_or(span);
         let explicit_file = call.has_flag("file")?;
-        let is_file = explicit_file || source.to_ascii_lowercase().ends_with(".evtx");
+        let is_file = explicit_file || source_raw.to_ascii_lowercase().ends_with(".evtx");
+        let source = if is_file {
+            let p = Path::new(&source_raw);
+            if p.is_absolute() {
+                source_raw
+            } else {
+                let cwd = engine.get_current_dir().map_err(|e| {
+                    LabeledError::new(format!("failed to get current directory: {e}"))
+                        .with_label("cwd lookup failed", source_span)
+                })?;
+                Path::new(&cwd).join(p).to_string_lossy().into_owned()
+            }
+        } else {
+            source_raw
+        };
         let xpath = build_xpath(call, span)?;
         let oldest_first = call.has_flag("oldest")?;
         let include_message = !call.has_flag("no-message")?;

@@ -17,6 +17,7 @@ use crate::win_util::win32_code_error;
 
 use win32::{
     EtwTraceIter, TraceOptions, list_providers, list_sessions, parse_level, resolve_provider,
+    stop_session,
 };
 
 const ETW_LEVELS: &[(&str, &str)] = &[
@@ -65,6 +66,7 @@ pub fn commands() -> Vec<Box<dyn PluginCommand<Plugin = WindowsPlugin>>> {
         Box::new(EtwProviders),
         Box::new(EtwSessions),
         Box::new(EtwTrace),
+        Box::new(EtwStop),
     ]
 }
 
@@ -236,6 +238,8 @@ impl PluginCommand for EtwTrace {
                 "Optional custom ETW session name.",
                 None,
             )
+            .switch("replace", "Stop any existing session with the same --session name first.", None)
+            .named("limit", SyntaxShape::Int, "Stop cleanly after receiving N events.", Some('n'))
             .switch("raw", "Skip TDH property decoding for raw throughput.", None)
             .input_output_type(Type::Nothing, Type::table())
             .category(Category::System)
@@ -283,6 +287,15 @@ impl PluginCommand for EtwTrace {
         };
 
         let session_name: Option<String> = call.get_flag("session")?;
+        let replace_session = call.has_flag("replace")?;
+        let limit: Option<usize> = match call.get_flag::<i64>("limit")? {
+            Some(n) if n >= 0 => Some(n as usize),
+            Some(_) => {
+                return Err(LabeledError::new("--limit must be non-negative")
+                    .with_label("invalid limit", span));
+            }
+            None => None,
+        };
         let raw_only = call.has_flag("raw")?;
 
         let signals = engine.signals().clone();
@@ -293,16 +306,19 @@ impl PluginCommand for EtwTrace {
             keywords,
             event_id,
             session_name,
+            replace_session,
+            limit,
             raw_only,
             span,
         };
 
         let iter = EtwTraceIter::start(opts, signals.clone()).map_err(|code| {
-            win32_code_error(
-                code,
-                format!("failed to start ETW trace for '{raw_provider}' (note: live ETW sessions typically require elevation or Performance Log Users)"),
-                prov_span,
-            )
+            let ctx = match code.0 {
+                5 => format!("access denied starting ETW trace for '{raw_provider}' (requires elevation or Performance Log Users)"),
+                183 => format!("ETW session already exists for '{raw_provider}' (pass --replace or run `etw stop <session>`)"),
+                _ => format!("failed to start ETW trace for '{raw_provider}'"),
+            };
+            win32_code_error(code, ctx, prov_span)
         })?;
 
         Ok(PipelineData::ListStream(
@@ -324,6 +340,47 @@ impl PluginCommand for EtwTrace {
             ArgType::Flag(f) if f == "level" => static_suggestions(ETW_LEVELS),
             _ => None,
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// etw stop
+// ---------------------------------------------------------------------------
+
+struct EtwStop;
+
+impl SimplePluginCommand for EtwStop {
+    type Plugin = WindowsPlugin;
+
+    fn name(&self) -> &str {
+        "etw stop"
+    }
+
+    fn description(&self) -> &str {
+        "Stop an active ETW trace session by name."
+    }
+
+    fn signature(&self) -> Signature {
+        Signature::build(SimplePluginCommand::name(self))
+            .required("session", SyntaxShape::String, "ETW session name to stop.")
+            .input_output_type(Type::Nothing, Type::Nothing)
+            .category(Category::System)
+    }
+
+    fn run(
+        &self,
+        _plugin: &WindowsPlugin,
+        _engine: &EngineInterface,
+        call: &EvaluatedCall,
+        _input: &Value,
+    ) -> Result<Value, LabeledError> {
+        let span = call.head;
+        let name: String = call.req(0)?;
+        let name_span = call.nth(0).map(|v| v.span()).unwrap_or(span);
+        stop_session(&name).map_err(|c| {
+            win32_code_error(c, format!("failed to stop ETW session '{name}'"), name_span)
+        })?;
+        Ok(Value::nothing(span))
     }
 }
 

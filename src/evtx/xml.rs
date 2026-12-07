@@ -52,7 +52,22 @@ impl ParsedEvent {
 
         let mut data_rec = Record::new();
         for (k, v) in self.data {
-            data_rec.push(k, Value::string(v, span));
+            let new_val = Value::string(v, span);
+            if let Some(existing) = data_rec.get_mut(&k) {
+                match existing {
+                    Value::List { vals, .. } => {
+                        let mut v = vals.to_vec();
+                        v.push(new_val);
+                        *vals = v.into();
+                    }
+                    other => {
+                        let prev = std::mem::replace(other, Value::nothing(span));
+                        *other = Value::list(vec![prev, new_val], span);
+                    }
+                }
+            } else {
+                data_rec.insert(k, new_val);
+            }
         }
 
         let mut rec = record! {
@@ -157,6 +172,9 @@ pub fn parse_event_xml(xml: &str) -> ParsedEvent {
                                     key
                                 }
                             });
+                            current_tag = name;
+                        } else if section == Section::EventData && name == "Binary" {
+                            current_data_name = Some("Binary".into());
                             current_tag = name;
                         } else if section == Section::UserData {
                             current_tag = name;

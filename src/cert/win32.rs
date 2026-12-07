@@ -10,9 +10,8 @@ use windows::Win32::Security::Cryptography::{
     CERT_STORE_PROV_SYSTEM_W, CERT_STORE_READONLY_FLAG, CERT_SYSTEM_STORE_CURRENT_USER_ID,
     CERT_SYSTEM_STORE_FLAGS,
     CERT_SYSTEM_STORE_LOCAL_MACHINE_ID, CERT_SYSTEM_STORE_LOCATION_SHIFT, CertCloseStore,
-    CertEnumCertificatesInStore, CertEnumSystemStore, CertFreeCertificateContext,
-    CertGetCertificateContextProperty, CertGetNameStringW, CertOpenStore, HCERTSTORE,
-    PKCS_7_ASN_ENCODING, X509_ASN_ENCODING,
+    CertEnumCertificatesInStore, CertEnumSystemStore, CertGetCertificateContextProperty,
+    CertGetNameStringW, CertOpenStore, HCERTSTORE, PKCS_7_ASN_ENCODING, X509_ASN_ENCODING,
 };
 use windows::core::{BOOL, PCWSTR};
 

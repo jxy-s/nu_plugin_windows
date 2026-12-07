@@ -19,9 +19,9 @@ use windows::Win32::System::Variant::{
     VT_NULL, VT_R4, VT_R8, VT_UI1, VT_UI2, VT_UI4, VT_UI8, VT_UINT,
 };
 use windows::Win32::System::Wmi::{
-    CIM_DATETIME, CIM_SINT64, CIM_UINT64, IWbemClassObject, IWbemLocator, IWbemServices,
-    WBEM_FLAG_FORWARD_ONLY, WBEM_FLAG_NONSYSTEM_ONLY, WBEM_FLAG_RETURN_IMMEDIATELY,
-    WBEM_INFINITE, WbemLocator,
+    CIM_DATETIME, CIM_SINT64, CIM_UINT16, CIM_UINT32, CIM_UINT64, CIM_UINT8, IWbemClassObject,
+    IWbemLocator, IWbemServices, WBEM_FLAG_FORWARD_ONLY, WBEM_FLAG_NONSYSTEM_ONLY,
+    WBEM_FLAG_RETURN_IMMEDIATELY, WBEM_INFINITE, WbemLocator,
 };
 use windows::core::{BSTR, Error, Result};
 
@@ -258,14 +258,34 @@ fn variant_to_nu_value(var: &VARIANT, cim_type: i32, span: Span) -> Value {
     }
 
     unsafe {
+        let base_cim = cim_type & 0x0FFF;
         let inner = &var.Anonymous.Anonymous.Anonymous;
         match vt {
             VT_BOOL => Value::bool(inner.boolVal.as_bool(), span),
-            VT_I1 => Value::int(inner.cVal as i64, span),
+            VT_I1 => {
+                if base_cim == CIM_UINT8.0 {
+                    Value::int((inner.cVal as u8) as i64, span)
+                } else {
+                    Value::int(inner.cVal as i64, span)
+                }
+            }
             VT_UI1 => Value::int(inner.bVal as i64, span),
-            VT_I2 => Value::int(inner.iVal as i64, span),
+            VT_I2 => {
+                if base_cim == CIM_UINT16.0 {
+                    Value::int((inner.iVal as u16) as i64, span)
+                } else {
+                    Value::int(inner.iVal as i64, span)
+                }
+            }
             VT_UI2 => Value::int(inner.uiVal as i64, span),
-            VT_I4 => Value::int(inner.lVal as i64, span),
+            VT_I4 => {
+                // WMI encodes CIM_UINT32 (e.g. AdapterRAM) inside VT_I4 VARIANTs.
+                if base_cim == CIM_UINT32.0 {
+                    Value::int((inner.lVal as u32) as i64, span)
+                } else {
+                    Value::int(inner.lVal as i64, span)
+                }
+            }
             VT_UI4 => Value::int(inner.ulVal as i64, span),
             VT_I8 => Value::int(inner.llVal, span),
             VT_UI8 => Value::int(inner.ullVal as i64, span),
