@@ -284,20 +284,30 @@ impl EvtQueryIter {
         })
     }
 
-    fn fetch_batch(&mut self) -> bool {
-        let mut raw = [0isize; 16];
-        let mut returned = 0u32;
-        let res = unsafe { EvtNext(self.query.0, &mut raw, 5000, 0, &mut returned) };
-        match res {
-            Ok(()) if returned > 0 => {
-                let handles: Vec<EvtHandle> = raw[..returned as usize]
-                    .iter()
-                    .map(|&h| EvtHandle(EVT_HANDLE(h)))
-                    .collect();
-                self.pending = handles.into_iter();
-                true
+    fn fetch_batch(&mut self) -> windows::core::Result<bool> {
+        loop {
+            if self.signals.interrupted() {
+                return Ok(false);
             }
-            _ => false,
+            let mut raw = [0isize; 16];
+            let mut returned = 0u32;
+            let res = unsafe { EvtNext(self.query.0, &mut raw, 1000, 0, &mut returned) };
+            match res {
+                Ok(()) if returned > 0 => {
+                    let handles: Vec<EvtHandle> = raw[..returned as usize]
+                        .iter()
+                        .map(|&h| EvtHandle(EVT_HANDLE(h)))
+                        .collect();
+                    self.pending = handles.into_iter();
+                    return Ok(true);
+                }
+                Ok(()) => return Ok(false),
+                Err(e) if e.code() == ERROR_NO_MORE_ITEMS.to_hresult() => return Ok(false),
+                Err(e) if e.code() == windows::Win32::Foundation::ERROR_TIMEOUT.to_hresult() => {
+                    continue;
+                }
+                Err(e) => return Err(e),
+            }
         }
     }
 }
@@ -318,12 +328,16 @@ impl Iterator for EvtQueryIter {
 
             let event = match self.pending.next() {
                 Some(e) => e,
-                None => {
-                    if !self.fetch_batch() {
-                        return None;
+                None => match self.fetch_batch() {
+                    Ok(true) => self.pending.next()?,
+                    Ok(false) => return None,
+                    Err(e) => {
+                        self.remaining = Some(0);
+                        let err = nu_protocol::LabeledError::new(format!("EvtNext failed: {e}"))
+                            .with_label("event log enumeration error", self.span);
+                        return Some(Value::error(err.into(), self.span));
                     }
-                    self.pending.next()?
-                }
+                },
             };
 
             let Some(xml) = render_event_xml(event.0) else {

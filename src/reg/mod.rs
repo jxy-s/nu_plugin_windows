@@ -8,7 +8,6 @@ use nu_protocol::{
     Category, DynamicSuggestion, LabeledError, Record, Signature, Span, SyntaxShape, Type, Value,
     record,
 };
-use windows::Win32::Foundation::ERROR_ACCESS_DENIED;
 use windows::Win32::System::Registry::{KEY_READ, KEY_SET_VALUE};
 
 use crate::WindowsPlugin;
@@ -841,6 +840,11 @@ impl SimplePluginCommand for RegFind {
             )
             .switch("keys-only", "Match key names only.", Some('k'))
             .switch("values-only", "Match value names and data only.", Some('v'))
+            .switch(
+                "ignore-errors",
+                "Skip subkeys that cannot be opened or enumerated instead of failing.",
+                Some('i'),
+            )
             .named(
                 "max-depth",
                 SyntaxShape::Int,
@@ -860,7 +864,7 @@ impl SimplePluginCommand for RegFind {
     fn run(
         &self,
         _plugin: &WindowsPlugin,
-        _engine: &EngineInterface,
+        engine: &EngineInterface,
         call: &EvaluatedCall,
         _input: &Value,
     ) -> Result<Value, LabeledError> {
@@ -871,6 +875,7 @@ impl SimplePluginCommand for RegFind {
         let case_sensitive = call.has_flag("case-sensitive")?;
         let keys_only = call.has_flag("keys-only")?;
         let values_only = call.has_flag("values-only")?;
+        let ignore_errors = call.has_flag("ignore-errors")?;
         let max_depth: Option<usize> = match call.get_flag::<i64>("max-depth")? {
             Some(d) if d >= 0 => Some(d as usize),
             Some(_) => {
@@ -902,12 +907,14 @@ impl SimplePluginCommand for RegFind {
             match_keys: !values_only || keys_only,
             match_values: !keys_only || values_only,
             max_depth,
+            ignore_errors,
             view,
             span,
+            signals: engine.signals().clone(),
         };
 
         let mut matches = Vec::new();
-        walk_find(&root_key, &parsed, 0, &opts, &mut matches);
+        walk_find(&root_key, &parsed, 0, &opts, &mut matches)?;
         Ok(Value::list(matches, span))
     }
 
@@ -936,8 +943,10 @@ struct FindOptions {
     match_keys: bool,
     match_values: bool,
     max_depth: Option<usize>,
+    ignore_errors: bool,
     view: RegView,
     span: Span,
+    signals: nu_protocol::Signals,
 }
 
 impl FindOptions {
@@ -956,52 +965,80 @@ fn walk_find(
     depth: usize,
     opts: &FindOptions,
     out: &mut Vec<Value>,
-) {
+) -> Result<(), LabeledError> {
+    if opts.signals.interrupted() {
+        return Ok(());
+    }
     let display_path = path.display_path();
 
     if opts.match_values {
-        if let Ok(values) = key.enum_values() {
-            for entry in values {
-                let name_matches = opts.contains(&entry.name);
-                let data_matches = entry
-                    .data
-                    .searchable_text()
-                    .is_some_and(|text| opts.contains(&text));
+        match key.enum_values() {
+            Ok(values) => {
+                for entry in values {
+                    let name_matches = opts.contains(&entry.name);
+                    let data_matches = entry
+                        .data
+                        .searchable_text()
+                        .is_some_and(|text| opts.contains(&text));
 
-                if name_matches || data_matches {
-                    let match_type = match (name_matches, data_matches) {
-                        (true, true) => "value_name+data",
-                        (true, false) => "value_name",
-                        (false, true) => "value_data",
-                        (false, false) => unreachable!(),
-                    };
-                    let display_name = display_value_name(&entry.name);
-                    out.push(Value::record(
-                        record! {
-                            "path" => Value::string(display_path.clone(), opts.span),
-                            "match" => Value::string(match_type, opts.span),
-                            "name" => Value::string(display_name, opts.span),
-                            "kind" => Value::string(entry.kind.as_str(), opts.span),
-                            "value" => entry.data.to_nu_value(opts.span),
-                        },
-                        opts.span,
-                    ));
+                    if name_matches || data_matches {
+                        let match_type = match (name_matches, data_matches) {
+                            (true, true) => "value_name+data",
+                            (true, false) => "value_name",
+                            (false, true) => "value_data",
+                            (false, false) => unreachable!(),
+                        };
+                        let display_name = display_value_name(&entry.name);
+                        out.push(Value::record(
+                            record! {
+                                "path" => Value::string(display_path.clone(), opts.span),
+                                "match" => Value::string(match_type, opts.span),
+                                "name" => Value::string(display_name, opts.span),
+                                "kind" => Value::string(entry.kind.as_str(), opts.span),
+                                "value" => entry.data.to_nu_value(opts.span),
+                            },
+                            opts.span,
+                        ));
+                    }
                 }
             }
+            Err(code) if !opts.ignore_errors => {
+                return Err(win32_code_error(
+                    code,
+                    format!(
+                        "failed to enumerate values of '{display_path}' (pass --ignore-errors to skip)"
+                    ),
+                    opts.span,
+                ));
+            }
+            Err(_) => {}
         }
     }
 
     if let Some(max) = opts.max_depth {
         if depth >= max {
-            return;
+            return Ok(());
         }
     }
 
-    let Ok(subkeys) = key.enum_subkeys() else {
-        return;
+    let subkeys = match key.enum_subkeys() {
+        Ok(s) => s,
+        Err(code) if !opts.ignore_errors => {
+            return Err(win32_code_error(
+                code,
+                format!(
+                    "failed to enumerate subkeys of '{display_path}' (pass --ignore-errors to skip)"
+                ),
+                opts.span,
+            ));
+        }
+        Err(_) => return Ok(()),
     };
 
     for sub in subkeys {
+        if opts.signals.interrupted() {
+            return Ok(());
+        }
         let child_path = path.join(&sub.name);
         if opts.match_keys && opts.contains(&sub.name) {
             out.push(Value::record(
@@ -1017,11 +1054,21 @@ fn walk_find(
         }
 
         match RegKey::open(&child_path, KEY_READ, opts.view) {
-            Ok(child_key) => walk_find(&child_key, &child_path, depth + 1, opts, out),
-            Err(ERROR_ACCESS_DENIED) => continue,
+            Ok(child_key) => walk_find(&child_key, &child_path, depth + 1, opts, out)?,
+            Err(code) if !opts.ignore_errors => {
+                return Err(win32_code_error(
+                    code,
+                    format!(
+                        "failed to open '{}' (pass --ignore-errors to skip unreadable subkeys)",
+                        child_path.display_path()
+                    ),
+                    opts.span,
+                ));
+            }
             Err(_) => continue,
         }
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1129,5 +1176,15 @@ mod tests {
             "unexpected error: {}",
             err.msg
         );
+    }
+
+    #[test]
+    fn reg_find_surfaces_access_denied_unless_ignored() {
+        let mut test = PluginTest::new("windows", WindowsPlugin.into()).unwrap();
+        // Unelevated HKLM\SAM\SAM cannot be opened; reg find must report the error by default.
+        let res = test.eval(r"reg find HKLM\SAM nonexistent_needle_xyz");
+        assert!(res.is_err(), "expected access denied error on HKLM\\SAM");
+        let ok = test.eval(r"reg find --ignore-errors HKLM\SAM nonexistent_needle_xyz");
+        assert!(ok.is_ok(), "expected --ignore-errors to succeed on HKLM\\SAM");
     }
 }

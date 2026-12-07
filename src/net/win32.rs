@@ -183,26 +183,25 @@ pub fn list_connections(proto: ProtoFilter) -> Result<Vec<ConnectionEntry>, WIN3
         proto,
         ProtoFilter::All | ProtoFilter::Tcp | ProtoFilter::Tcp4
     ) {
-        if let Ok(buf) = fetch_tcp_table(AF_INET.0 as u32) {
-            let table = unsafe { &*buf.as_ptr().cast::<MIB_TCPTABLE_OWNER_PID>() };
-            let rows = unsafe {
-                std::slice::from_raw_parts(table.table.as_ptr(), table.dwNumEntries as usize)
-            };
-            for r in rows {
-                let local_addr = Ipv4Addr::from(u32::from_be(r.dwLocalAddr)).to_string();
-                let remote_addr = Ipv4Addr::from(u32::from_be(r.dwRemoteAddr)).to_string();
-                let state = tcp_state_str(r.dwState);
-                out.push(ConnectionEntry {
-                    proto: "tcp4",
-                    local_addr,
-                    local_port: port_from_network(r.dwLocalPort),
-                    remote_addr: Some(remote_addr),
-                    remote_port: Some(port_from_network(r.dwRemotePort)),
-                    state: Some(state),
-                    pid: r.dwOwningPid,
-                    process: lookup_proc(r.dwOwningPid),
-                });
-            }
+        let buf = fetch_tcp_table(AF_INET.0 as u32)?;
+        let table = unsafe { &*buf.as_ptr().cast::<MIB_TCPTABLE_OWNER_PID>() };
+        let rows = unsafe {
+            std::slice::from_raw_parts(table.table.as_ptr(), table.dwNumEntries as usize)
+        };
+        for r in rows {
+            let local_addr = Ipv4Addr::from(u32::from_be(r.dwLocalAddr)).to_string();
+            let remote_addr = Ipv4Addr::from(u32::from_be(r.dwRemoteAddr)).to_string();
+            let state = tcp_state_str(r.dwState);
+            out.push(ConnectionEntry {
+                proto: "tcp4",
+                local_addr,
+                local_port: port_from_network(r.dwLocalPort),
+                remote_addr: Some(remote_addr),
+                remote_port: Some(port_from_network(r.dwRemotePort)),
+                state: Some(state),
+                pid: r.dwOwningPid,
+                process: lookup_proc(r.dwOwningPid),
+            });
         }
     }
 
@@ -210,26 +209,36 @@ pub fn list_connections(proto: ProtoFilter) -> Result<Vec<ConnectionEntry>, WIN3
         proto,
         ProtoFilter::All | ProtoFilter::Tcp | ProtoFilter::Tcp6
     ) {
-        if let Ok(buf) = fetch_tcp_table(AF_INET6.0 as u32) {
-            let table = unsafe { &*buf.as_ptr().cast::<MIB_TCP6TABLE_OWNER_PID>() };
-            let rows = unsafe {
-                std::slice::from_raw_parts(table.table.as_ptr(), table.dwNumEntries as usize)
-            };
-            for r in rows {
-                let local_addr = Ipv6Addr::from(r.ucLocalAddr).to_string();
-                let remote_addr = Ipv6Addr::from(r.ucRemoteAddr).to_string();
-                let state = tcp_state_str(r.dwState);
-                out.push(ConnectionEntry {
-                    proto: "tcp6",
-                    local_addr,
-                    local_port: port_from_network(r.dwLocalPort),
-                    remote_addr: Some(remote_addr),
-                    remote_port: Some(port_from_network(r.dwRemotePort)),
-                    state: Some(state),
-                    pid: r.dwOwningPid,
-                    process: lookup_proc(r.dwOwningPid),
-                });
+        match fetch_tcp_table(AF_INET6.0 as u32) {
+            Ok(buf) => {
+                let table = unsafe { &*buf.as_ptr().cast::<MIB_TCP6TABLE_OWNER_PID>() };
+                let rows = unsafe {
+                    std::slice::from_raw_parts(table.table.as_ptr(), table.dwNumEntries as usize)
+                };
+                for r in rows {
+                    let local_addr = Ipv6Addr::from(r.ucLocalAddr).to_string();
+                    let remote_addr = Ipv6Addr::from(r.ucRemoteAddr).to_string();
+                    let state = tcp_state_str(r.dwState);
+                    out.push(ConnectionEntry {
+                        proto: "tcp6",
+                        local_addr,
+                        local_port: port_from_network(r.dwLocalPort),
+                        remote_addr: Some(remote_addr),
+                        remote_port: Some(port_from_network(r.dwRemotePort)),
+                        state: Some(state),
+                        pid: r.dwOwningPid,
+                        process: lookup_proc(r.dwOwningPid),
+                    });
+                }
             }
+            Err(e) if matches!(proto, ProtoFilter::Tcp6) => return Err(e),
+            Err(e)
+                if e != windows::Win32::Foundation::ERROR_NOT_SUPPORTED
+                    && e != windows::Win32::Foundation::ERROR_NO_DATA =>
+            {
+                return Err(e);
+            }
+            Err(_) => {}
         }
     }
 
@@ -237,24 +246,23 @@ pub fn list_connections(proto: ProtoFilter) -> Result<Vec<ConnectionEntry>, WIN3
         proto,
         ProtoFilter::All | ProtoFilter::Udp | ProtoFilter::Udp4
     ) {
-        if let Ok(buf) = fetch_udp_table(AF_INET.0 as u32) {
-            let table = unsafe { &*buf.as_ptr().cast::<MIB_UDPTABLE_OWNER_PID>() };
-            let rows = unsafe {
-                std::slice::from_raw_parts(table.table.as_ptr(), table.dwNumEntries as usize)
-            };
-            for r in rows {
-                let local_addr = Ipv4Addr::from(u32::from_be(r.dwLocalAddr)).to_string();
-                out.push(ConnectionEntry {
-                    proto: "udp4",
-                    local_addr,
-                    local_port: port_from_network(r.dwLocalPort),
-                    remote_addr: None,
-                    remote_port: None,
-                    state: None,
-                    pid: r.dwOwningPid,
-                    process: lookup_proc(r.dwOwningPid),
-                });
-            }
+        let buf = fetch_udp_table(AF_INET.0 as u32)?;
+        let table = unsafe { &*buf.as_ptr().cast::<MIB_UDPTABLE_OWNER_PID>() };
+        let rows = unsafe {
+            std::slice::from_raw_parts(table.table.as_ptr(), table.dwNumEntries as usize)
+        };
+        for r in rows {
+            let local_addr = Ipv4Addr::from(u32::from_be(r.dwLocalAddr)).to_string();
+            out.push(ConnectionEntry {
+                proto: "udp4",
+                local_addr,
+                local_port: port_from_network(r.dwLocalPort),
+                remote_addr: None,
+                remote_port: None,
+                state: None,
+                pid: r.dwOwningPid,
+                process: lookup_proc(r.dwOwningPid),
+            });
         }
     }
 
@@ -262,24 +270,34 @@ pub fn list_connections(proto: ProtoFilter) -> Result<Vec<ConnectionEntry>, WIN3
         proto,
         ProtoFilter::All | ProtoFilter::Udp | ProtoFilter::Udp6
     ) {
-        if let Ok(buf) = fetch_udp_table(AF_INET6.0 as u32) {
-            let table = unsafe { &*buf.as_ptr().cast::<MIB_UDP6TABLE_OWNER_PID>() };
-            let rows = unsafe {
-                std::slice::from_raw_parts(table.table.as_ptr(), table.dwNumEntries as usize)
-            };
-            for r in rows {
-                let local_addr = Ipv6Addr::from(r.ucLocalAddr).to_string();
-                out.push(ConnectionEntry {
-                    proto: "udp6",
-                    local_addr,
-                    local_port: port_from_network(r.dwLocalPort),
-                    remote_addr: None,
-                    remote_port: None,
-                    state: None,
-                    pid: r.dwOwningPid,
-                    process: lookup_proc(r.dwOwningPid),
-                });
+        match fetch_udp_table(AF_INET6.0 as u32) {
+            Ok(buf) => {
+                let table = unsafe { &*buf.as_ptr().cast::<MIB_UDP6TABLE_OWNER_PID>() };
+                let rows = unsafe {
+                    std::slice::from_raw_parts(table.table.as_ptr(), table.dwNumEntries as usize)
+                };
+                for r in rows {
+                    let local_addr = Ipv6Addr::from(r.ucLocalAddr).to_string();
+                    out.push(ConnectionEntry {
+                        proto: "udp6",
+                        local_addr,
+                        local_port: port_from_network(r.dwLocalPort),
+                        remote_addr: None,
+                        remote_port: None,
+                        state: None,
+                        pid: r.dwOwningPid,
+                        process: lookup_proc(r.dwOwningPid),
+                    });
+                }
             }
+            Err(e) if matches!(proto, ProtoFilter::Udp6) => return Err(e),
+            Err(e)
+                if e != windows::Win32::Foundation::ERROR_NOT_SUPPORTED
+                    && e != windows::Win32::Foundation::ERROR_NO_DATA =>
+            {
+                return Err(e);
+            }
+            Err(_) => {}
         }
     }
 

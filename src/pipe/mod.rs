@@ -127,7 +127,7 @@ fn list_named_pipes() -> Result<Vec<PipeEntry>, WIN32_ERROR> {
             break;
         }
         if status < 0 {
-            break;
+            return Err(WIN32_ERROR(status as u32));
         }
 
         let mut offset = 0usize;

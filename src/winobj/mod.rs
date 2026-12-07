@@ -220,7 +220,7 @@ fn list_object_directory(dir_path: &str, resolve_links: bool) -> Result<Vec<ObjE
             break;
         }
         if qstatus < 0 {
-            break;
+            return Err(qstatus);
         }
 
         let mut ptr = buf.as_ptr().cast::<ObjectDirectoryInformation>();
