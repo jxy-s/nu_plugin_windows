@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use nu_protocol::{Record, Signals, Span, Value, record};
 use windows::Win32::Foundation::{
-    CloseHandle, ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS, FILETIME, HANDLE, STILL_ACTIVE,
-    WAIT_OBJECT_0, WIN32_ERROR,
+    CloseHandle, ERROR_ACCESS_DENIED, ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS, FILETIME,
+    STILL_ACTIVE, WIN32_ERROR,
 };
 use windows::Win32::System::Diagnostics::Etw::{
     CONTROLTRACE_HANDLE, CloseTrace, ControlTraceW, EVENT_CONTROL_CODE_ENABLE_PROVIDER,
@@ -20,16 +20,14 @@ use windows::Win32::System::Diagnostics::Etw::{
     TDH_OUTTYPE_NULL, TRACE_EVENT_INFO, TdhEnumerateProviders, TdhFormatProperty,
     TdhGetEventInformation, WNODE_FLAG_TRACED_GUID,
 };
-use windows::Win32::System::Diagnostics::ToolHelp::{
-    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
-};
 use windows::Win32::System::Threading::{
-    GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
-    WaitForSingleObject,
+    GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::core::{GUID, PCWSTR, PWSTR};
 
-use crate::win_util::{AlignedBuf, filetime_to_value, from_wide_slice, to_wide};
+use crate::win_util::{
+    AlignedBuf, ParentExitGuard, filetime_to_value, from_wide_slice, on_parent_exit, to_wide,
+};
 
 #[derive(Debug, Clone)]
 pub struct ProviderInfo {
@@ -657,6 +655,7 @@ pub struct EtwTraceIter {
     remaining: Option<usize>,
     worker: Option<JoinHandle<()>>,
     signals: Signals,
+    _parent_exit: ParentExitGuard,
 }
 
 const PLUGIN_ETW_SESSION_PREFIX: &str = "nu_plugin_windows_etw_";
@@ -668,9 +667,10 @@ fn parse_plugin_session_pid(name: &str) -> Option<u32> {
 }
 
 fn is_process_alive(pid: u32) -> bool {
-    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) };
-    let Ok(handle) = handle else {
-        return false;
+    let handle = match unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) } {
+        Ok(handle) => handle,
+        // A process we are not allowed to open still exists.
+        Err(e) => return e.code() == ERROR_ACCESS_DENIED.to_hresult(),
     };
     let mut exit_code = 0u32;
     let alive = unsafe { GetExitCodeProcess(handle, &mut exit_code).is_ok() }
@@ -694,72 +694,6 @@ fn sweep_stale_plugin_sessions() {
             stop_session_by_name(&s.name, CONTROLTRACE_HANDLE::default());
         }
     }
-}
-
-fn current_parent_pid() -> Option<u32> {
-    let self_pid = std::process::id();
-    let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }.ok()?;
-    let mut entry = PROCESSENTRY32W {
-        dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
-        ..Default::default()
-    };
-    let mut ppid = None;
-    if unsafe { Process32FirstW(snap, &mut entry) }.is_ok() {
-        loop {
-            if entry.th32ProcessID == self_pid {
-                ppid = Some(entry.th32ParentProcessID);
-                break;
-            }
-            if unsafe { Process32NextW(snap, &mut entry) }.is_err() {
-                break;
-            }
-        }
-    }
-    unsafe {
-        let _ = CloseHandle(snap);
-    }
-    ppid
-}
-
-fn spawn_parent_watchdog(
-    stop: Arc<AtomicBool>,
-    session_name: String,
-    session_handle: u64,
-    trace_handle: u64,
-) {
-    let Some(ppid) = current_parent_pid() else {
-        return;
-    };
-    let Ok(parent) = (unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, ppid) }) else {
-        return;
-    };
-    let parent_raw = parent.0 as usize;
-    let _ = thread::Builder::new()
-        .name("etw-parent-watchdog".into())
-        .spawn(move || {
-            let parent_handle = HANDLE(parent_raw as *mut c_void);
-            while !stop.load(Ordering::Relaxed) {
-                let wait = unsafe { WaitForSingleObject(parent_handle, 500) };
-                if wait == WAIT_OBJECT_0 {
-                    stop.store(true, Ordering::SeqCst);
-                    unsafe {
-                        let _ = CloseTrace(PROCESSTRACE_HANDLE {
-                            Value: trace_handle,
-                        });
-                    }
-                    stop_session_by_name(
-                        &session_name,
-                        CONTROLTRACE_HANDLE {
-                            Value: session_handle,
-                        },
-                    );
-                    break;
-                }
-            }
-            unsafe {
-                let _ = CloseHandle(parent_handle);
-            }
-        });
 }
 
 impl EtwTraceIter {
@@ -869,12 +803,20 @@ impl EtwTraceIter {
             }
         });
 
-        spawn_parent_watchdog(
-            stop.clone(),
-            session_name.clone(),
-            session_handle.Value,
-            trace_handle.Value,
-        );
+        let exit_session_name = session_name.clone();
+        let exit_session = session_handle.Value;
+        let exit_trace = trace_handle.Value;
+        let parent_exit = on_parent_exit(move || {
+            unsafe {
+                let _ = CloseTrace(PROCESSTRACE_HANDLE { Value: exit_trace });
+            }
+            stop_session_by_name(
+                &exit_session_name,
+                CONTROLTRACE_HANDLE {
+                    Value: exit_session,
+                },
+            );
+        });
 
         Ok(Self {
             session_name,
@@ -885,6 +827,7 @@ impl EtwTraceIter {
             remaining: opts.limit,
             worker: Some(worker),
             signals,
+            _parent_exit: parent_exit,
         })
     }
 }

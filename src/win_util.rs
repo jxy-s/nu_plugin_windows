@@ -1,15 +1,26 @@
 use std::ffi::c_void;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use chrono::{DateTime, FixedOffset, Utc};
 use nu_protocol::{LabeledError, Span, Value};
 use windows::Win32::Foundation::{
     CloseHandle, FILETIME, GetLastError, HANDLE, HLOCAL, INVALID_HANDLE_VALUE, LocalFree,
-    WIN32_ERROR,
+    WAIT_OBJECT_0, WIN32_ERROR,
+};
+use windows::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+};
+use windows::Win32::System::Threading::{
+    INFINITE, OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
 };
 
 /// RAII wrapper for Win32 `HANDLE` values closed with `CloseHandle`.
 #[allow(dead_code)]
 pub struct WinHandle(pub HANDLE);
+
+// SAFETY: kernel handles are process-wide and not tied to the thread that opened them.
+unsafe impl Send for WinHandle {}
 
 impl Drop for WinHandle {
     fn drop(&mut self) {
@@ -185,6 +196,82 @@ unsafe extern "system" {
 #[allow(dead_code)]
 unsafe extern "system" {
     pub fn RtlNtStatusToDosError(status: i32) -> u32;
+}
+
+type ParentExitHook = Box<dyn Fn() + Send>;
+
+static PARENT_EXIT_HOOKS: Mutex<Vec<(u64, ParentExitHook)>> = Mutex::new(Vec::new());
+
+/// Keeps a hook registered with `on_parent_exit`; dropping it unregisters the hook.
+#[allow(dead_code)]
+pub struct ParentExitGuard(u64);
+
+impl Drop for ParentExitGuard {
+    fn drop(&mut self) {
+        let mut hooks = PARENT_EXIT_HOOKS.lock().unwrap_or_else(|e| e.into_inner());
+        hooks.retain(|(id, _)| *id != self.0);
+    }
+}
+
+/// Registers cleanup for state that outlives this process (such as an ETW session). The hook
+/// runs on the watchdog thread started by `exit_when_parent_exits`, just before the process
+/// exits; it never runs if that watchdog was not started.
+#[allow(dead_code)]
+pub fn on_parent_exit(hook: impl Fn() + Send + 'static) -> ParentExitGuard {
+    static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+    let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+    let mut hooks = PARENT_EXIT_HOOKS.lock().unwrap_or_else(|e| e.into_inner());
+    hooks.push((id, Box::new(hook)));
+    ParentExitGuard(id)
+}
+
+fn current_parent_pid() -> Option<u32> {
+    let self_pid = std::process::id();
+    let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }.ok()?;
+    let _snap_guard = WinHandle(snap);
+    let mut entry = PROCESSENTRY32W {
+        dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+        ..Default::default()
+    };
+    if unsafe { Process32FirstW(snap, &mut entry) }.is_err() {
+        return None;
+    }
+    loop {
+        if entry.th32ProcessID == self_pid {
+            return Some(entry.th32ParentProcessID);
+        }
+        if unsafe { Process32NextW(snap, &mut entry) }.is_err() {
+            return None;
+        }
+    }
+}
+
+/// Starts a watchdog thread that exits this process once its parent exits, after running the
+/// hooks registered with `on_parent_exit`. Without it, a command blocked on an idle stream keeps
+/// the plugin alive after nu is gone, because nu-plugin only notices a dropped stream when the
+/// iterator yields. Does nothing if the parent process cannot be found or opened.
+pub fn exit_when_parent_exits() {
+    let Some(ppid) = current_parent_pid() else {
+        return;
+    };
+    let Ok(parent) = (unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, ppid) }) else {
+        return;
+    };
+    let parent = WinHandle(parent);
+    let _ = std::thread::Builder::new()
+        .name("parent-exit-watchdog".into())
+        .spawn(move || {
+            // Capture the whole guard: the bare `HANDLE` field is not `Send`.
+            let parent = parent;
+            if unsafe { WaitForSingleObject(parent.0, INFINITE) } != WAIT_OBJECT_0 {
+                return;
+            }
+            let hooks = PARENT_EXIT_HOOKS.lock().unwrap_or_else(|e| e.into_inner());
+            for (_, hook) in hooks.iter() {
+                hook();
+            }
+            std::process::exit(0);
+        });
 }
 
 /// Convert a Win32 `PSID` to its `S-1-5-...` string form.
@@ -439,6 +526,22 @@ pub fn complete_kernel_object_types() -> Option<Vec<nu_protocol::DynamicSuggesti
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parent_exit_guard_unregisters_its_hook() {
+        let registered = |id: u64| {
+            PARENT_EXIT_HOOKS
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(hook_id, _)| *hook_id == id)
+        };
+        let guard = on_parent_exit(|| {});
+        let id = guard.0;
+        assert!(registered(id));
+        drop(guard);
+        assert!(!registered(id));
+    }
 
     #[test]
     fn filetime_zero_is_nothing() {

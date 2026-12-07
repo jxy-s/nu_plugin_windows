@@ -73,7 +73,11 @@ nu-plugin = "0.117.0"
 nu-protocol = "0.117.0"
 object = { version = "0.41", default-features = false, features = ["read_core", "pe"], optional = true }
 quick-xml = { version = "0.37", optional = true }
-windows = { version = "0.62", features = ["Win32_Foundation"] }
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Threading",
+] }
 
 [dev-dependencies]
 nu-plugin-test-support = "0.117.0"
