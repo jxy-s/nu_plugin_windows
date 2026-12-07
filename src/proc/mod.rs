@@ -347,11 +347,15 @@ impl SimplePluginCommand for ProcHandles {
 
     fn signature(&self) -> Signature {
         Signature::build(SimplePluginCommand::name(self))
-            .optional("pid", SyntaxShape::Int, "Process ID (omit to search across all processes).")
+            .optional(
+                "pid",
+                SyntaxShape::Int,
+                "Process ID (omit to search across all processes).",
+            )
             .named(
                 "filter",
                 SyntaxShape::String,
-                "Case-insensitive substring match on handle name (e.g. a filename or mutex; enables file path resolution).",
+                "Case-insensitive substring match on handle name (e.g. a filename or mutex).",
                 Some('f'),
             )
             .named(
@@ -359,11 +363,6 @@ impl SimplePluginCommand for ProcHandles {
                 SyntaxShape::String,
                 "Filter by object type (e.g. File, Key, Mutant, Section).",
                 Some('t'),
-            )
-            .switch(
-                "files",
-                "Resolve disk file paths for File handles (auto-enabled by --filter or --type File).",
-                None,
             )
             .input_output_type(Type::Nothing, Type::table())
             .category(Category::System)
@@ -391,13 +390,11 @@ impl SimplePluginCommand for ProcHandles {
 
         let name_filter: Option<String> = call.get_flag("filter")?;
         let type_filter: Option<String> = call.get_flag("type")?;
-        let resolve_files = call.has_flag("files")?;
 
         let opts = HandleQueryOptions {
             pid,
             type_filter,
             name_filter,
-            resolve_files,
         };
 
         let handles = list_handles(&opts)
@@ -796,7 +793,6 @@ mod tests {
                 pid: Some(child_pid),
                 type_filter: Some("File".to_string()),
                 name_filter: None,
-                resolve_files: true,
             };
             let mut found = None;
             for _ in 0..20 {

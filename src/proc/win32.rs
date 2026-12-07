@@ -784,7 +784,6 @@ pub struct HandleQueryOptions {
     pub pid: Option<u32>,
     pub type_filter: Option<String>,
     pub name_filter: Option<String>,
-    pub resolve_files: bool,
 }
 
 pub fn list_handles(opts: &HandleQueryOptions) -> Result<Vec<HandleInfo>, String> {
@@ -802,8 +801,6 @@ pub fn list_handles(opts: &HandleQueryOptions) -> Result<Vec<HandleInfo>, String
 
     let type_needle = opts.type_filter.as_ref().map(|s| s.to_ascii_lowercase());
     let name_needle = opts.name_filter.as_ref().map(|s| s.to_ascii_lowercase());
-    let resolve_files =
-        opts.resolve_files || name_needle.is_some() || type_needle.as_deref() == Some("file");
     let devices = DosDeviceMap::query();
 
     let header = unsafe { &*buf.as_ptr().cast::<SystemHandleInformationEx>() };
@@ -883,13 +880,7 @@ pub fn list_handles(opts: &HandleQueryOptions) -> Result<Vec<HandleInfo>, String
         }
 
         let name = match inspect_handle {
-            Some(h) if obj_type == "File" => {
-                if resolve_files {
-                    resolve_file_handle_name(h, &devices)
-                } else {
-                    None
-                }
-            }
+            Some(h) if obj_type == "File" => resolve_file_handle_name(h, &devices),
             Some(h) => query_unicode_object_info(h, OBJECT_NAME_INFORMATION),
             None => None,
         };
