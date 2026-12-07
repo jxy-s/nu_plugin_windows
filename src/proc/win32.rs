@@ -21,12 +21,17 @@ use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, MODULEENTRY32W, Module32FirstW, Module32NextW, PROCESSENTRY32W,
     Process32FirstW, Process32NextW, TH32CS_SNAPMODULE, TH32CS_SNAPMODULE32, TH32CS_SNAPPROCESS,
 };
+use windows::Win32::System::SystemInformation::{
+    IMAGE_FILE_MACHINE, IMAGE_FILE_MACHINE_AMD64, IMAGE_FILE_MACHINE_ARM, IMAGE_FILE_MACHINE_ARM64,
+    IMAGE_FILE_MACHINE_ARMNT, IMAGE_FILE_MACHINE_I386, IMAGE_FILE_MACHINE_IA64,
+    IMAGE_FILE_MACHINE_UNKNOWN,
+};
 use windows::Win32::System::Threading::{
-    CreateEventW, CreateThread, GetCurrentProcess, INFINITE, IsWow64Process, OpenProcess,
+    CreateEventW, CreateThread, GetCurrentProcess, INFINITE, IsWow64Process2, OpenProcess,
     OpenProcessToken, PROCESS_DUP_HANDLE, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
     QueryFullProcessImageNameW, ResetEvent, SetEvent, TerminateThread, WaitForSingleObject,
 };
-use windows::core::{BOOL, PCWSTR, PWSTR};
+use windows::core::{PCWSTR, PWSTR};
 
 use crate::win_util::{
     AlignedBuf, NtQueryObject, NtQuerySystemInformation, UnicodeString, WinHandle, from_wide_slice,
@@ -43,6 +48,7 @@ pub struct ProcessSummary {
     pub user: Option<String>,
     pub integrity: Option<&'static str>,
     pub elevated: Option<bool>,
+    pub arch: Option<&'static str>,
     pub wow64: Option<bool>,
     pub path: Option<String>,
 }
@@ -180,11 +186,23 @@ fn query_process_path(proc_handle: HANDLE) -> Option<String> {
     Some(from_wide_slice(&buf[..len as usize]))
 }
 
+fn machine_to_arch(machine: IMAGE_FILE_MACHINE) -> Option<&'static str> {
+    match machine {
+        IMAGE_FILE_MACHINE_I386 => Some("x86"),
+        IMAGE_FILE_MACHINE_AMD64 => Some("x64"),
+        IMAGE_FILE_MACHINE_ARM64 => Some("arm64"),
+        IMAGE_FILE_MACHINE_ARM | IMAGE_FILE_MACHINE_ARMNT => Some("arm"),
+        IMAGE_FILE_MACHINE_IA64 => Some("ia64"),
+        _ => None,
+    }
+}
+
 pub struct ProcessEnrichment {
     pub session_id: Option<u32>,
     pub user: Option<String>,
     pub integrity: Option<&'static str>,
     pub elevated: Option<bool>,
+    pub arch: Option<&'static str>,
     pub wow64: Option<bool>,
     pub path: Option<String>,
 }
@@ -197,6 +215,7 @@ pub fn inspect_process_basic(pid: u32) -> ProcessEnrichment {
             user: None,
             integrity: None,
             elevated: None,
+            arch: None,
             wow64: None,
             path: None,
         };
@@ -204,12 +223,18 @@ pub fn inspect_process_basic(pid: u32) -> ProcessEnrichment {
     let proc_guard = WinHandle(proc_raw);
 
     let path = query_process_path(proc_guard.0);
-    let mut is_wow = BOOL(0);
-    let wow64 = if unsafe { IsWow64Process(proc_guard.0, &mut is_wow) }.is_ok() {
-        Some(is_wow.as_bool())
-    } else {
-        None
-    };
+    let mut proc_machine = IMAGE_FILE_MACHINE_UNKNOWN;
+    let mut native_machine = IMAGE_FILE_MACHINE_UNKNOWN;
+    let (arch, wow64) =
+        if unsafe { IsWow64Process2(proc_guard.0, &mut proc_machine, Some(&mut native_machine)) }
+            .is_ok()
+        {
+            let is_wow = proc_machine != IMAGE_FILE_MACHINE_UNKNOWN;
+            let effective = if is_wow { proc_machine } else { native_machine };
+            (machine_to_arch(effective), Some(is_wow))
+        } else {
+            (None, None)
+        };
 
     let mut tok_raw = HANDLE::default();
     let (session_id, user, integrity, elevated) =
@@ -234,6 +259,7 @@ pub fn inspect_process_basic(pid: u32) -> ProcessEnrichment {
         user,
         integrity,
         elevated,
+        arch,
         wow64,
         path,
     }
@@ -267,6 +293,7 @@ pub fn list_processes() -> Result<Vec<ProcessSummary>, WIN32_ERROR> {
             user: extra.user,
             integrity: extra.integrity,
             elevated: extra.elevated,
+            arch: extra.arch,
             wow64: extra.wow64,
             path: extra.path,
         });

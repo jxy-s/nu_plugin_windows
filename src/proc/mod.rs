@@ -127,6 +127,7 @@ impl SimplePluginCommand for ProcLs {
                         "user" => opt_string(p.user, span),
                         "integrity" => opt_str(p.integrity, span),
                         "elevated" => opt_bool(p.elevated, span),
+                        "arch" => opt_str(p.arch, span),
                         "wow64" => opt_bool(p.wow64, span),
                         "path" => opt_string(p.path, span),
                     },
@@ -703,6 +704,7 @@ fn enrich_record(val: &Value, col: &str, span: Span) -> Result<Value, LabeledErr
             rec.insert("user", opt_string(extra.user, span));
             rec.insert("integrity", opt_str(extra.integrity, span));
             rec.insert("elevated", opt_bool(extra.elevated, span));
+            rec.insert("arch", opt_str(extra.arch, span));
             rec.insert("wow64", opt_bool(extra.wow64, span));
             rec.insert("path", opt_string(extra.path, span));
         }
@@ -711,6 +713,7 @@ fn enrich_record(val: &Value, col: &str, span: Span) -> Result<Value, LabeledErr
             rec.insert("user", Value::nothing(span));
             rec.insert("integrity", Value::nothing(span));
             rec.insert("elevated", Value::nothing(span));
+            rec.insert("arch", Value::nothing(span));
             rec.insert("wow64", Value::nothing(span));
             rec.insert("path", Value::nothing(span));
         }
