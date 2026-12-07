@@ -14,6 +14,8 @@ mod etw;
 mod evtx;
 #[cfg(feature = "pe")]
 mod pe;
+#[cfg(feature = "pipe")]
+mod pipe;
 #[cfg(feature = "proc")]
 mod proc;
 #[cfg(feature = "reg")]
@@ -81,6 +83,8 @@ impl Plugin for WindowsPlugin {
             )));
             cmds.extend(pe::commands());
         }
+        #[cfg(feature = "pipe")]
+        cmds.extend(pipe::commands());
         #[cfg(feature = "proc")]
         {
             cmds.push(Box::new(NamespaceCommand::new(
