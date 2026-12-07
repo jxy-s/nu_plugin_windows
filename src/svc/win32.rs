@@ -261,9 +261,10 @@ fn query_config(svc: &ScHandle) -> Result<RawConfig> {
     let mut needed = 0u32;
     let first = unsafe { QueryServiceConfigW(svc.0, None, 0, &mut needed) };
     if let Err(err) = first
-        && err.code() != ERROR_INSUFFICIENT_BUFFER.to_hresult() {
-            return Err(err);
-        }
+        && err.code() != ERROR_INSUFFICIENT_BUFFER.to_hresult()
+    {
+        return Err(err);
+    }
 
     let mut buf = AlignedBuf::new_bytes(needed as usize);
     unsafe {
@@ -292,9 +293,10 @@ fn query_description(svc: &ScHandle) -> Option<String> {
     let first =
         unsafe { QueryServiceConfig2W(svc.0, SERVICE_CONFIG_DESCRIPTION, None, &mut needed) };
     if let Err(err) = first
-        && err.code() != ERROR_INSUFFICIENT_BUFFER.to_hresult() {
-            return None;
-        }
+        && err.code() != ERROR_INSUFFICIENT_BUFFER.to_hresult()
+    {
+        return None;
+    }
     if needed == 0 {
         return None;
     }
@@ -363,9 +365,10 @@ pub fn list_services(filter: ServiceFilter, state: StateFilter) -> Result<Vec<Se
         )
     };
     if let Err(err) = first
-        && err.code() != ERROR_MORE_DATA.to_hresult() {
-            return Err(err);
-        }
+        && err.code() != ERROR_MORE_DATA.to_hresult()
+    {
+        return Err(err);
+    }
 
     let mut buf = AlignedBuf::new_bytes((needed as usize).max(4096));
     let mut entries = Vec::new();
@@ -461,9 +464,10 @@ pub fn list_service_names_fast() -> Result<Vec<(String, String, &'static str)>> 
         )
     };
     if let Err(err) = first
-        && err.code() != ERROR_MORE_DATA.to_hresult() {
-            return Err(err);
-        }
+        && err.code() != ERROR_MORE_DATA.to_hresult()
+    {
+        return Err(err);
+    }
 
     let mut buf = AlignedBuf::new_bytes((needed as usize).max(4096));
     let mut out = Vec::new();
@@ -595,7 +599,10 @@ fn wait_for_state(
         let st = query_status_process(svc).map_err(|e| e.to_string())?;
         if matches!(
             st.dwCurrentState,
-            SERVICE_START_PENDING | SERVICE_STOP_PENDING | SERVICE_CONTINUE_PENDING | SERVICE_PAUSE_PENDING
+            SERVICE_START_PENDING
+                | SERVICE_STOP_PENDING
+                | SERVICE_CONTINUE_PENDING
+                | SERVICE_PAUSE_PENDING
         ) {
             saw_pending = true;
         }

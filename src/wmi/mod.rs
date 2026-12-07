@@ -35,9 +35,10 @@ fn cached_wmi_classes(namespace: &str) -> Vec<String> {
     let map = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     let key = namespace.to_ascii_lowercase();
     if let Ok(guard) = map.lock()
-        && let Some(cached) = guard.get(&key) {
-            return cached.clone();
-        }
+        && let Some(cached) = guard.get(&key)
+    {
+        return cached.clone();
+    }
     let classes = list_classes(namespace.to_string(), None, None).unwrap_or_default();
     if let Ok(mut guard) = map.lock() {
         guard.insert(key, classes.clone());
@@ -134,7 +135,7 @@ impl SimplePluginCommand for WmiQuery {
             span,
             Some(engine.signals().clone()),
         )
-            .map_err(|e| win32_error(&e, format!("WMI query failed in '{namespace}'"), wql_span))?;
+        .map_err(|e| win32_error(&e, format!("WMI query failed in '{namespace}'"), wql_span))?;
 
         Ok(Value::list(rows, span))
     }
@@ -317,12 +318,12 @@ impl SimplePluginCommand for WmiClasses {
 
         let classes = list_classes(namespace.clone(), filter, Some(engine.signals().clone()))
             .map_err(|e| {
-            win32_error(
-                &e,
-                format!("failed to enumerate WMI classes in '{namespace}'"),
-                span,
-            )
-        })?;
+                win32_error(
+                    &e,
+                    format!("failed to enumerate WMI classes in '{namespace}'"),
+                    span,
+                )
+            })?;
 
         let vals: Vec<Value> = classes
             .into_iter()

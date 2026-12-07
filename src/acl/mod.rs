@@ -34,14 +34,15 @@ fn resolve_file_path(
     span: Span,
 ) -> Result<PathBuf, LabeledError> {
     if (raw == "~" || raw.starts_with("~/") || raw.starts_with("~\\"))
-        && let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
-            let rest = raw.trim_start_matches('~').trim_start_matches(['/', '\\']);
-            let mut pb = PathBuf::from(home);
-            if !rest.is_empty() {
-                pb.push(rest);
-            }
-            return Ok(pb);
+        && let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))
+    {
+        let rest = raw.trim_start_matches('~').trim_start_matches(['/', '\\']);
+        let mut pb = PathBuf::from(home);
+        if !rest.is_empty() {
+            pb.push(rest);
         }
+        return Ok(pb);
+    }
     let p = Path::new(raw);
     if p.is_absolute() {
         return Ok(p.to_path_buf());

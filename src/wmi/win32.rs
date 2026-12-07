@@ -196,15 +196,15 @@ pub fn list_classes(
                 if res.is_ok()
                     && let Value::String { val: name, .. } =
                         variant_to_nu_value(&val, cim_type, Span::unknown(), 0)
-                    {
-                        let matches = match &needle {
-                            Some(n) => name.to_lowercase().contains(n),
-                            None => true,
-                        };
-                        if matches {
-                            names.push(name);
-                        }
+                {
+                    let matches = match &needle {
+                        Some(n) => name.to_lowercase().contains(n),
+                        None => true,
+                    };
+                    if matches {
+                        names.push(name);
                     }
+                }
             }
             if hr == HRESULT(WBEM_S_TIMEDOUT.0) {
                 continue;
@@ -340,9 +340,10 @@ fn decode_cim_string(s: &str, cim_type: i32, span: Span) -> Value {
             return Value::int(v as i64, span);
         }
     } else if base_cim == CIM_SINT64.0
-        && let Ok(v) = s.parse::<i64>() {
-            return Value::int(v, span);
-        }
+        && let Ok(v) = s.parse::<i64>()
+    {
+        return Value::int(v, span);
+    }
     Value::string(s.to_string(), span)
 }
 
@@ -473,8 +474,12 @@ fn read_safearray_element(
             }
             VT_UNKNOWN => {
                 let mut unk: Option<IUnknown> = None;
-                if SafeArrayGetElement(psa, &idx, (&mut unk as *mut Option<IUnknown>).cast::<c_void>())
-                    .is_ok()
+                if SafeArrayGetElement(
+                    psa,
+                    &idx,
+                    (&mut unk as *mut Option<IUnknown>).cast::<c_void>(),
+                )
+                .is_ok()
                 {
                     if let Some(u) = unk
                         && let Ok(embedded) = u.cast::<IWbemClassObject>()
@@ -546,7 +551,10 @@ mod tests {
             let span = Span::test_data();
 
             let unsigned = safearray_to_nu_value(psa, CIM_UINT32.0 | 0x2000, span, 0);
-            assert_eq!(unsigned.as_list().unwrap()[0].as_int().unwrap(), 4_293_918_720);
+            assert_eq!(
+                unsigned.as_list().unwrap()[0].as_int().unwrap(),
+                4_293_918_720
+            );
 
             let signed = safearray_to_nu_value(psa, 0x2000, span, 0);
             assert_eq!(signed.as_list().unwrap()[0].as_int().unwrap(), -1_048_576);

@@ -357,11 +357,10 @@ impl SimplePluginCommand for PeSig {
                 .with_label("metadata failed", path_span)
         })?;
         if !meta.is_file() {
-            return Err(LabeledError::new(format!(
-                "'{}' is not a regular file",
-                full.display()
-            ))
-            .with_label("expected a file", path_span));
+            return Err(
+                LabeledError::new(format!("'{}' is not a regular file", full.display()))
+                    .with_label("expected a file", path_span),
+            );
         }
         drop(file);
 
@@ -416,16 +415,18 @@ fn extract_strings(
                     start = Some(i);
                 }
             } else if let Some(s) = start.take()
-                && i - s >= min_len {
-                    let text = String::from_utf8_lossy(&bytes[s..i]).into_owned();
-                    out.push((base_offset + s, "ascii", text));
-                }
-        }
-        if let Some(s) = start
-            && bytes.len() - s >= min_len {
-                let text = String::from_utf8_lossy(&bytes[s..]).into_owned();
+                && i - s >= min_len
+            {
+                let text = String::from_utf8_lossy(&bytes[s..i]).into_owned();
                 out.push((base_offset + s, "ascii", text));
             }
+        }
+        if let Some(s) = start
+            && bytes.len() - s >= min_len
+        {
+            let text = String::from_utf8_lossy(&bytes[s..]).into_owned();
+            out.push((base_offset + s, "ascii", text));
+        }
     }
 
     if matches!(encoding, StringEncoding::Both | StringEncoding::Utf16) {
@@ -453,9 +454,10 @@ fn extract_strings(
                 i += 2;
             }
             if let Some(s) = start
-                && cur.len() >= min_len {
-                    out.push((base_offset + s, "utf16", cur));
-                }
+                && cur.len() >= min_len
+            {
+                out.push((base_offset + s, "utf16", cur));
+            }
         }
     }
 
@@ -691,10 +693,7 @@ mod tests {
         let _ = std::fs::remove_file(&tmp_path);
         let tmp_rec = tmp_sig.as_record().unwrap();
         assert_eq!(tmp_rec.get("signed_by").unwrap().as_str().unwrap(), "none");
-        assert_eq!(
-            tmp_rec.get("status").unwrap().as_str().unwrap(),
-            "unsigned"
-        );
+        assert_eq!(tmp_rec.get("status").unwrap().as_str().unwrap(), "unsigned");
 
         // Directory must return an error, not embedded/invalid.
         assert!(test.eval(r"pe sig C:\Windows").is_err());

@@ -298,9 +298,10 @@ unsafe extern "system" fn event_record_callback(record: *mut EVENT_RECORD) {
 
     let event_id = rec.EventHeader.EventDescriptor.Id;
     if let Some(want_id) = ctx.event_id_filter
-        && event_id != want_id {
-            return;
-        }
+        && event_id != want_id
+    {
+        return;
+    }
 
     let val = decode_event_record(rec, &ctx.provider_name, ctx.raw_only, ctx.span);
     // Non-blocking send prevents stalling the ETW consumer thread if downstream pauses.
@@ -742,7 +743,9 @@ fn spawn_parent_watchdog(
                 if wait == WAIT_OBJECT_0 {
                     stop.store(true, Ordering::SeqCst);
                     unsafe {
-                        let _ = CloseTrace(PROCESSTRACE_HANDLE { Value: trace_handle });
+                        let _ = CloseTrace(PROCESSTRACE_HANDLE {
+                            Value: trace_handle,
+                        });
                     }
                     stop_session_by_name(
                         &session_name,
@@ -935,9 +938,10 @@ impl Iterator for EtwTraceIter {
 
     fn next(&mut self) -> Option<Self::Item> {
         if let Some(rem) = self.remaining
-            && rem == 0 {
-                return None;
-            }
+            && rem == 0
+        {
+            return None;
+        }
         loop {
             if self.signals.interrupted() {
                 return None;
@@ -971,9 +975,15 @@ mod tests {
 
     #[test]
     fn parses_plugin_session_pid() {
-        assert_eq!(parse_plugin_session_pid("nu_plugin_windows_etw_1234_0"), Some(1234));
+        assert_eq!(
+            parse_plugin_session_pid("nu_plugin_windows_etw_1234_0"),
+            Some(1234)
+        );
         assert_eq!(parse_plugin_session_pid("EventLog-System"), None);
-        assert_eq!(parse_plugin_session_pid("nu_plugin_windows_etw_bad_0"), None);
+        assert_eq!(
+            parse_plugin_session_pid("nu_plugin_windows_etw_bad_0"),
+            None
+        );
     }
 
     #[test]
@@ -981,6 +991,9 @@ mod tests {
         let span = Span::test_data();
         assert_eq!(tdh_string_to_nu_value(8, "42", span).as_int().unwrap(), 42);
         assert!(tdh_string_to_nu_value(13, "true", span).as_bool().unwrap());
-        assert_eq!(tdh_string_to_nu_value(1, "hello", span).as_str().unwrap(), "hello");
+        assert_eq!(
+            tdh_string_to_nu_value(1, "hello", span).as_str().unwrap(),
+            "hello"
+        );
     }
 }

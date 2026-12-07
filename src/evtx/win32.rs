@@ -119,9 +119,10 @@ fn render_event_xml(event: EVT_HANDLE) -> Option<String> {
         )
     };
     if let Err(err) = first
-        && err.code() != ERROR_INSUFFICIENT_BUFFER.to_hresult() {
-            return None;
-        }
+        && err.code() != ERROR_INSUFFICIENT_BUFFER.to_hresult()
+    {
+        return None;
+    }
     if used == 0 {
         return None;
     }
@@ -183,9 +184,10 @@ impl PublisherCache {
             )
         };
         if let Err(err) = first
-            && err.code() != ERROR_INSUFFICIENT_BUFFER.to_hresult() {
-                return None;
-            }
+            && err.code() != ERROR_INSUFFICIENT_BUFFER.to_hresult()
+        {
+            return None;
+        }
         if used == 0 {
             return None;
         }
@@ -317,9 +319,10 @@ impl Iterator for EvtQueryIter {
                 return None;
             }
             if let Some(rem) = self.remaining
-                && rem == 0 {
-                    return None;
-                }
+                && rem == 0
+            {
+                return None;
+            }
 
             let event = match self.pending.next() {
                 Some(e) => e,

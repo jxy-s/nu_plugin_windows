@@ -129,9 +129,10 @@ fn format_for_clipboard(
     span: Span,
 ) -> Result<String, LabeledError> {
     if explicit_fmt.is_none()
-        && let Value::String { val, .. } = input {
-            return Ok(val.clone());
-        }
+        && let Value::String { val, .. } = input
+    {
+        return Ok(val.clone());
+    }
 
     let fmt = explicit_fmt.unwrap_or("md").trim().to_ascii_lowercase();
     let decl_name = format!("to {fmt}");

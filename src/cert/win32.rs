@@ -161,7 +161,9 @@ fn extract_cert(cert: *const CERT_CONTEXT, include_der: bool) -> CertInfo {
 
     let friendly_name = get_prop_bytes(cert, CERT_FRIENDLY_NAME_PROP_ID).and_then(|bytes| {
         let units: Vec<u16> = bytes
-            .as_chunks::<2>().0.iter()
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|c| u16::from_le_bytes([c[0], c[1]]))
             .collect();
         let s = from_wide_slice(&units);

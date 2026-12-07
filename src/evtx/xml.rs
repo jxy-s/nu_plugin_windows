@@ -259,17 +259,19 @@ fn parse_system_attrs(tag: &str, e: &quick_xml::events::BytesStart<'_>, out: &mu
         "Provider" => {
             for attr in e.attributes().flatten() {
                 if attr.key.as_ref() == b"Name"
-                    && let Ok(v) = attr.unescape_value() {
-                        out.provider = v.into_owned();
-                    }
+                    && let Ok(v) = attr.unescape_value()
+                {
+                    out.provider = v.into_owned();
+                }
             }
         }
         "TimeCreated" => {
             for attr in e.attributes().flatten() {
                 if attr.key.as_ref() == b"SystemTime"
-                    && let Ok(v) = attr.unescape_value() {
-                        out.time = DateTime::parse_from_rfc3339(v.as_ref()).ok();
-                    }
+                    && let Ok(v) = attr.unescape_value()
+                {
+                    out.time = DateTime::parse_from_rfc3339(v.as_ref()).ok();
+                }
             }
         }
         "Execution" => {
@@ -279,9 +281,10 @@ fn parse_system_attrs(tag: &str, e: &quick_xml::events::BytesStart<'_>, out: &mu
                         out.pid = v.parse().ok();
                     }
                 } else if attr.key.as_ref() == b"ThreadID"
-                    && let Ok(v) = attr.unescape_value() {
-                        out.tid = v.parse().ok();
-                    }
+                    && let Ok(v) = attr.unescape_value()
+                {
+                    out.tid = v.parse().ok();
+                }
             }
         }
         _ => {}
@@ -363,7 +366,12 @@ mod tests {
   </EventData>
 </Event>"#;
         let parsed = parse_event_xml(xml);
-        assert!(parsed.data.iter().any(|(k, v)| k == "Binary" && v == "DEADBEEF"));
+        assert!(
+            parsed
+                .data
+                .iter()
+                .any(|(k, v)| k == "Binary" && v == "DEADBEEF")
+        );
         assert!(parsed.data.iter().any(|(k, v)| k == "Key" && v == "val"));
     }
 }

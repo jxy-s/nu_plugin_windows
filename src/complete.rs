@@ -57,9 +57,10 @@ pub fn flag_value(call: &DynamicCompletionCall, long: &str, short: Option<&str>)
         return extract_expr_string(expr, false, 0);
     }
     if let Some(s) = short
-        && let Some(expr) = call.call.get_flag_expr(s) {
-            return extract_expr_string(expr, false, 0);
-        }
+        && let Some(expr) = call.call.get_flag_expr(s)
+    {
+        return extract_expr_string(expr, false, 0);
+    }
     None
 }
 

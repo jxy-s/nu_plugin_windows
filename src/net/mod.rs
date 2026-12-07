@@ -104,9 +104,10 @@ impl SimplePluginCommand for NetConnections {
             .into_iter()
             .filter(|c| {
                 if let Some(p) = pid_filter
-                    && c.pid != p {
-                        return false;
-                    }
+                    && c.pid != p
+                {
+                    return false;
+                }
                 if listening_only {
                     matches!(c.state, Some("listen") | None)
                 } else {

@@ -1052,9 +1052,10 @@ fn walk_find(
     }
 
     if let Some(max) = opts.max_depth
-        && depth >= max {
-            return Ok(());
-        }
+        && depth >= max
+    {
+        return Ok(());
+    }
 
     let subkeys = match key.enum_subkeys() {
         Ok(s) => s,
@@ -1204,11 +1205,7 @@ mod tests {
         let span = nu_protocol::Span::test_data();
         let err = super::nu_value_to_reg_data(&nu_protocol::Value::int(-1, span), None)
             .expect_err("negative int without --type must fail");
-        assert!(
-            err.msg.contains("--type"),
-            "unexpected error: {}",
-            err.msg
-        );
+        assert!(err.msg.contains("--type"), "unexpected error: {}", err.msg);
     }
 
     #[test]
@@ -1218,6 +1215,9 @@ mod tests {
         let res = test.eval(r"reg find HKLM\SAM nonexistent_needle_xyz");
         assert!(res.is_err(), "expected access denied error on HKLM\\SAM");
         let ok = test.eval(r"reg find --ignore-errors HKLM\SAM nonexistent_needle_xyz");
-        assert!(ok.is_ok(), "expected --ignore-errors to succeed on HKLM\\SAM");
+        assert!(
+            ok.is_ok(),
+            "expected --ignore-errors to succeed on HKLM\\SAM"
+        );
     }
 }

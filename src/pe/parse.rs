@@ -365,50 +365,51 @@ fn extract_pe64(pe: pelite::pe64::PeFile<'_>, bytes: &[u8]) -> PeSummary {
 
     let mut exports = Vec::new();
     if let Ok(exp) = pe.exports()
-        && let Ok(by) = exp.by() {
-            let base = by.ordinal_base() as u32;
-            let funcs = by.functions();
-            let mut names_by_idx: Vec<Option<String>> = vec![None; funcs.len()];
-            for (&name_rva, &fn_idx) in by.names().iter().zip(by.name_indices().iter()) {
-                let idx = fn_idx as usize;
-                if idx < names_by_idx.len() && names_by_idx[idx].is_none() {
-                    names_by_idx[idx] = pe
-                        .derva_c_str(name_rva)
-                        .ok()
-                        .and_then(|s| s.to_str().ok())
-                        .map(|s| s.to_string());
-                }
-            }
-            let exp_dir = pe
-                .data_directory()
-                .get(pelite::image::IMAGE_DIRECTORY_ENTRY_EXPORT);
-            let (exp_start, exp_end) = exp_dir
-                .map(|d| (d.VirtualAddress, d.VirtualAddress.saturating_add(d.Size)))
-                .unwrap_or((0, 0));
-
-            for (i, &fn_rva) in funcs.iter().enumerate() {
-                if fn_rva == 0 {
-                    continue;
-                }
-                let ord = base.saturating_add(i as u32);
-                let (rva, forwarder) = if fn_rva >= exp_start && fn_rva < exp_end {
-                    let fwd = pe
-                        .derva_c_str(fn_rva)
-                        .ok()
-                        .and_then(|s| s.to_str().ok())
-                        .map(|s| s.to_string());
-                    (None, fwd)
-                } else {
-                    (Some(fn_rva), None)
-                };
-                exports.push(ExportInfo {
-                    ordinal: ord,
-                    name: names_by_idx[i].take(),
-                    rva,
-                    forwarder,
-                });
+        && let Ok(by) = exp.by()
+    {
+        let base = by.ordinal_base() as u32;
+        let funcs = by.functions();
+        let mut names_by_idx: Vec<Option<String>> = vec![None; funcs.len()];
+        for (&name_rva, &fn_idx) in by.names().iter().zip(by.name_indices().iter()) {
+            let idx = fn_idx as usize;
+            if idx < names_by_idx.len() && names_by_idx[idx].is_none() {
+                names_by_idx[idx] = pe
+                    .derva_c_str(name_rva)
+                    .ok()
+                    .and_then(|s| s.to_str().ok())
+                    .map(|s| s.to_string());
             }
         }
+        let exp_dir = pe
+            .data_directory()
+            .get(pelite::image::IMAGE_DIRECTORY_ENTRY_EXPORT);
+        let (exp_start, exp_end) = exp_dir
+            .map(|d| (d.VirtualAddress, d.VirtualAddress.saturating_add(d.Size)))
+            .unwrap_or((0, 0));
+
+        for (i, &fn_rva) in funcs.iter().enumerate() {
+            if fn_rva == 0 {
+                continue;
+            }
+            let ord = base.saturating_add(i as u32);
+            let (rva, forwarder) = if fn_rva >= exp_start && fn_rva < exp_end {
+                let fwd = pe
+                    .derva_c_str(fn_rva)
+                    .ok()
+                    .and_then(|s| s.to_str().ok())
+                    .map(|s| s.to_string());
+                (None, fwd)
+            } else {
+                (Some(fn_rva), None)
+            };
+            exports.push(ExportInfo {
+                ordinal: ord,
+                name: names_by_idx[i].take(),
+                rva,
+                forwarder,
+            });
+        }
+    }
 
     let pdb = pe.debug().ok().and_then(|dbg| {
         dbg.iter().find_map(|entry| {
@@ -502,50 +503,51 @@ fn extract_pe32(pe: pelite::pe32::PeFile<'_>, bytes: &[u8]) -> PeSummary {
 
     let mut exports = Vec::new();
     if let Ok(exp) = pe.exports()
-        && let Ok(by) = exp.by() {
-            let base = by.ordinal_base() as u32;
-            let funcs = by.functions();
-            let mut names_by_idx: Vec<Option<String>> = vec![None; funcs.len()];
-            for (&name_rva, &fn_idx) in by.names().iter().zip(by.name_indices().iter()) {
-                let idx = fn_idx as usize;
-                if idx < names_by_idx.len() && names_by_idx[idx].is_none() {
-                    names_by_idx[idx] = pe
-                        .derva_c_str(name_rva)
-                        .ok()
-                        .and_then(|s| s.to_str().ok())
-                        .map(|s| s.to_string());
-                }
-            }
-            let exp_dir = pe
-                .data_directory()
-                .get(pelite::image::IMAGE_DIRECTORY_ENTRY_EXPORT);
-            let (exp_start, exp_end) = exp_dir
-                .map(|d| (d.VirtualAddress, d.VirtualAddress.saturating_add(d.Size)))
-                .unwrap_or((0, 0));
-
-            for (i, &fn_rva) in funcs.iter().enumerate() {
-                if fn_rva == 0 {
-                    continue;
-                }
-                let ord = base.saturating_add(i as u32);
-                let (rva, forwarder) = if fn_rva >= exp_start && fn_rva < exp_end {
-                    let fwd = pe
-                        .derva_c_str(fn_rva)
-                        .ok()
-                        .and_then(|s| s.to_str().ok())
-                        .map(|s| s.to_string());
-                    (None, fwd)
-                } else {
-                    (Some(fn_rva), None)
-                };
-                exports.push(ExportInfo {
-                    ordinal: ord,
-                    name: names_by_idx[i].take(),
-                    rva,
-                    forwarder,
-                });
+        && let Ok(by) = exp.by()
+    {
+        let base = by.ordinal_base() as u32;
+        let funcs = by.functions();
+        let mut names_by_idx: Vec<Option<String>> = vec![None; funcs.len()];
+        for (&name_rva, &fn_idx) in by.names().iter().zip(by.name_indices().iter()) {
+            let idx = fn_idx as usize;
+            if idx < names_by_idx.len() && names_by_idx[idx].is_none() {
+                names_by_idx[idx] = pe
+                    .derva_c_str(name_rva)
+                    .ok()
+                    .and_then(|s| s.to_str().ok())
+                    .map(|s| s.to_string());
             }
         }
+        let exp_dir = pe
+            .data_directory()
+            .get(pelite::image::IMAGE_DIRECTORY_ENTRY_EXPORT);
+        let (exp_start, exp_end) = exp_dir
+            .map(|d| (d.VirtualAddress, d.VirtualAddress.saturating_add(d.Size)))
+            .unwrap_or((0, 0));
+
+        for (i, &fn_rva) in funcs.iter().enumerate() {
+            if fn_rva == 0 {
+                continue;
+            }
+            let ord = base.saturating_add(i as u32);
+            let (rva, forwarder) = if fn_rva >= exp_start && fn_rva < exp_end {
+                let fwd = pe
+                    .derva_c_str(fn_rva)
+                    .ok()
+                    .and_then(|s| s.to_str().ok())
+                    .map(|s| s.to_string());
+                (None, fwd)
+            } else {
+                (Some(fn_rva), None)
+            };
+            exports.push(ExportInfo {
+                ordinal: ord,
+                name: names_by_idx[i].take(),
+                rva,
+                forwarder,
+            });
+        }
+    }
 
     let pdb = pe.debug().ok().and_then(|dbg| {
         dbg.iter().find_map(|entry| {
@@ -1000,7 +1002,9 @@ mod tests {
         let orig = u32::from_le_bytes(bytes[raw_ptr_off..raw_ptr_off + 4].try_into().unwrap());
         bytes[raw_ptr_off..raw_ptr_off + 4].copy_from_slice(&(orig | 1).to_le_bytes());
 
-        let err = parse_pe(&bytes).err().expect("should reject unaligned section");
+        let err = parse_pe(&bytes)
+            .err()
+            .expect("should reject unaligned section");
         assert!(err.contains("unaligned section"), "unexpected error: {err}");
     }
 
@@ -1062,8 +1066,12 @@ mod tests {
         // Zero OriginalFirstThunk in the first IMAGE_IMPORT_DESCRIPTOR.
         let file = pelite::PeFile::from_bytes(&bytes).unwrap();
         let import_rva = match file {
-            pelite::Wrap::T64(pe) => pe.data_directory()[pelite::image::IMAGE_DIRECTORY_ENTRY_IMPORT].VirtualAddress,
-            pelite::Wrap::T32(pe) => pe.data_directory()[pelite::image::IMAGE_DIRECTORY_ENTRY_IMPORT].VirtualAddress,
+            pelite::Wrap::T64(pe) => {
+                pe.data_directory()[pelite::image::IMAGE_DIRECTORY_ENTRY_IMPORT].VirtualAddress
+            }
+            pelite::Wrap::T32(pe) => {
+                pe.data_directory()[pelite::image::IMAGE_DIRECTORY_ENTRY_IMPORT].VirtualAddress
+            }
         };
         let import_off = match file {
             pelite::Wrap::T64(pe) => pe.rva_to_file_offset(import_rva).unwrap(),

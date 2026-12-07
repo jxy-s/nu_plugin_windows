@@ -161,18 +161,20 @@ pub fn parse_code_str(raw: &str) -> Result<u32, String> {
     if s.len() == 8
         && s.chars().all(|c| c.is_ascii_hexdigit())
         && matches!(s.as_bytes()[0], b'8' | b'9' | b'a'..=b'f' | b'A'..=b'F')
-        && let Ok(val) = u32::from_str_radix(&s, 16) {
-            return Ok(val);
-        }
+        && let Ok(val) = u32::from_str_radix(&s, 16)
+    {
+        return Ok(val);
+    }
 
     if let Ok(val) = s.parse::<u32>() {
         return Ok(val);
     }
 
     if s.chars().all(|c| c.is_ascii_hexdigit())
-        && let Ok(val) = u32::from_str_radix(&s, 16) {
-            return Ok(val);
-        }
+        && let Ok(val) = u32::from_str_radix(&s, 16)
+    {
+        return Ok(val);
+    }
 
     Err(format!(
         "could not parse '{raw}' as a 32-bit error code (expected decimal, signed int, or 0x hex)"
@@ -521,8 +523,14 @@ mod tests {
         assert_eq!(hr.facility, Some(7));
         assert_eq!(hr.win32_equiv, Some(5));
         assert_eq!(hresult_facility_name(7), Some("FACILITY_WIN32"));
-        assert_eq!(ntstatus_facility_name(0x1C), Some("FACILITY_FILTER_MANAGER"));
-        assert_eq!(ntstatus_facility_name(0x23), Some("FACILITY_NDIS_ERROR_CODE"));
+        assert_eq!(
+            ntstatus_facility_name(0x1C),
+            Some("FACILITY_FILTER_MANAGER")
+        );
+        assert_eq!(
+            ntstatus_facility_name(0x23),
+            Some("FACILITY_NDIS_ERROR_CODE")
+        );
         assert!(hr.message.is_some());
 
         let winhttp_hr = decode_auto(0x8007_2EE2, None);

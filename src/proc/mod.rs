@@ -804,16 +804,23 @@ mod tests {
                     && let Some(h) = handles.into_iter().find(|h| {
                         h.name
                             .as_deref()
-                            .map(|n| n.to_ascii_lowercase().contains(&tmp_name.to_ascii_lowercase()))
+                            .map(|n| {
+                                n.to_ascii_lowercase()
+                                    .contains(&tmp_name.to_ascii_lowercase())
+                            })
                             .unwrap_or(false)
-                    }) {
-                        found = Some(h);
-                        break;
-                    }
+                    })
+                {
+                    found = Some(h);
+                    break;
+                }
                 std::thread::sleep(std::time::Duration::from_millis(50));
             }
             let target = found.expect("child process should hold temp file handle");
-            let target_name = target.name.as_deref().expect("target handle should have a name");
+            let target_name = target
+                .name
+                .as_deref()
+                .expect("target handle should have a name");
 
             // With object=0 (unelevated snapshot), a mismatched name must be rejected.
             let mismatch = super::win32::close_remote_handle(
@@ -842,6 +849,5 @@ mod tests {
         let _ = child.kill();
         let _ = child.wait();
         let _ = std::fs::remove_file(&tmp_path);
-        
     }
 }
