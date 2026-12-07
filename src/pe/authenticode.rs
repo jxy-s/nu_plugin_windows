@@ -30,7 +30,7 @@ use windows::Win32::Storage::FileSystem::{
 };
 use windows::core::PCWSTR;
 
-use crate::win_util::{filetime_to_value, from_wide_slice, to_wide};
+use crate::win_util::{AlignedBuf, filetime_to_value, from_wide_slice, to_wide};
 
 pub struct SignatureInfo {
     pub status: &'static str,
@@ -340,7 +340,7 @@ fn extract_signer_cert(file_path_wide: &[u16]) -> Option<CertMetadata> {
     unsafe {
         CryptMsgGetParam(msg, CMSG_SIGNER_INFO_PARAM, 0, None, &mut signer_len).ok()?;
     }
-    let mut signer_buf = vec![0u8; signer_len as usize];
+    let mut signer_buf = AlignedBuf::new_bytes(signer_len as usize);
     unsafe {
         CryptMsgGetParam(
             msg,

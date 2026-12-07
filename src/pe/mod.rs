@@ -348,21 +348,18 @@ impl SimplePluginCommand for PeSig {
         let check_revocation = call.has_flag("revocation")?;
         let full = resolve_path(engine, &raw_path, path_span)?;
 
-        let file = std::fs::File::open(&full).map_err(|e| {
+        let open_error = |e: std::io::Error| {
             LabeledError::new(format!("failed to open '{}': {e}", full.display()))
                 .with_label("cannot open file", path_span)
-        })?;
-        let meta = file.metadata().map_err(|e| {
-            LabeledError::new(format!("failed to stat '{}': {e}", full.display()))
-                .with_label("metadata failed", path_span)
-        })?;
-        if !meta.is_file() {
+        };
+        // Opening a directory fails with a misleading "Access is denied", so classify it first.
+        if std::fs::metadata(&full).map_err(open_error)?.is_dir() {
             return Err(
-                LabeledError::new(format!("'{}' is not a regular file", full.display()))
+                LabeledError::new(format!("'{}' is a directory", full.display()))
                     .with_label("expected a file", path_span),
             );
         }
-        drop(file);
+        drop(std::fs::File::open(&full).map_err(open_error)?);
 
         let info = verify_authenticode(&full.to_string_lossy(), check_revocation);
         Ok(info.to_nu_value(span))

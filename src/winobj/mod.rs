@@ -98,7 +98,16 @@ fn resolve_symlink(root: HANDLE, name: &str) -> Option<String> {
     if s.is_empty() { None } else { Some(s) }
 }
 
-fn list_object_directory(dir_path: &str, resolve_links: bool) -> Result<Vec<ObjEntry>, i32> {
+/// The NT call that failed while listing an object directory, and its NTSTATUS.
+struct ObjDirError {
+    api: &'static str,
+    status: i32,
+}
+
+fn list_object_directory(
+    dir_path: &str,
+    resolve_links: bool,
+) -> Result<Vec<ObjEntry>, ObjDirError> {
     let norm = normalize_nt_path(dir_path);
     let mut wide = to_wide(&norm);
     let byte_len = ((wide.len().saturating_sub(1)) * 2) as u16;
@@ -119,7 +128,10 @@ fn list_object_directory(dir_path: &str, resolve_links: bool) -> Result<Vec<ObjE
     let mut dir_handle = HANDLE::default();
     let status = unsafe { NtOpenDirectoryObject(&mut dir_handle, DIRECTORY_QUERY, &oa) };
     if status < 0 {
-        return Err(status);
+        return Err(ObjDirError {
+            api: "NtOpenDirectoryObject",
+            status,
+        });
     }
     let dir_guard = WinHandle(dir_handle);
 
@@ -147,7 +159,10 @@ fn list_object_directory(dir_path: &str, resolve_links: bool) -> Result<Vec<ObjE
             break;
         }
         if qstatus < 0 {
-            return Err(qstatus);
+            return Err(ObjDirError {
+                api: "NtQueryDirectoryObject",
+                status: qstatus,
+            });
         }
 
         let mut ptr = buf.as_ptr().cast::<ObjectDirectoryInformation>();
@@ -249,12 +264,12 @@ impl SimplePluginCommand for WinObj {
         let path_span = call.nth(0).map(|v| v.span()).unwrap_or(span);
         let type_filter: Option<String> = call.get_flag("type")?;
 
-        let entries = list_object_directory(&path, true).map_err(|status| {
+        let entries = list_object_directory(&path, true).map_err(|e| {
             LabeledError::new(format!(
-                "failed to open NT object directory '{path}' (NTSTATUS {:#010X})",
-                status as u32
+                "failed to list NT object directory '{path}' (NTSTATUS {:#010X})",
+                e.status as u32
             ))
-            .with_label("NtOpenDirectoryObject failed", path_span)
+            .with_label(format!("{} failed", e.api), path_span)
         })?;
 
         let rows: Vec<Value> = entries

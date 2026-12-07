@@ -3,9 +3,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use nu_protocol::{Signals, Span, Value};
-use windows::Win32::Foundation::{
-    CloseHandle, ERROR_INSUFFICIENT_BUFFER, ERROR_NO_MORE_ITEMS, HANDLE, WAIT_OBJECT_0,
-};
+use windows::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_NO_MORE_ITEMS, WAIT_OBJECT_0};
 use windows::Win32::System::EventLog::{
     EVT_HANDLE, EvtClose, EvtFormatMessage, EvtFormatMessageEvent, EvtNext, EvtNextChannelPath,
     EvtOpenChannelEnum, EvtOpenPublisherMetadata, EvtQuery, EvtQueryChannelPath, EvtQueryFilePath,
@@ -15,7 +13,7 @@ use windows::Win32::System::EventLog::{
 use windows::Win32::System::Threading::{CreateEventW, ResetEvent, WaitForSingleObject};
 use windows::core::{PCWSTR, Result};
 
-use crate::win_util::to_wide;
+use crate::win_util::{WinHandle, to_wide};
 
 use super::xml::parse_event_xml;
 
@@ -30,21 +28,6 @@ impl Drop for EvtHandle {
         if !self.0.is_invalid() {
             unsafe {
                 let _ = EvtClose(self.0);
-            }
-        }
-    }
-}
-
-/// RAII wrapper around a Win32 `HANDLE` (used for subscription wait events).
-pub struct WinHandle(pub HANDLE);
-
-unsafe impl Send for WinHandle {}
-
-impl Drop for WinHandle {
-    fn drop(&mut self) {
-        if !self.0.is_invalid() {
-            unsafe {
-                let _ = CloseHandle(self.0);
             }
         }
     }

@@ -1191,8 +1191,9 @@ mod tests {
     #[test]
     fn reg_rm_refuses_shallow_recursive_without_force() {
         let mut test = PluginTest::new("windows", WindowsPlugin.into()).unwrap();
+        // A key that does not exist: if the guard regresses, the delete fails instead of running.
         let err = test
-            .eval(r"reg rm -k -r HKCU\Software")
+            .eval(r"reg rm -k -r HKCU\nu_plugin_windows_no_such_key")
             .expect_err("shallow recursive delete without --force must fail");
         assert!(
             err.to_string().contains("--force"),
