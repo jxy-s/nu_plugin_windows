@@ -25,7 +25,7 @@ cargo build --release --no-default-features --features reg,winerr,pe
 | `svc` | `svc ls`, `svc get`, `svc start`, `svc stop`, `svc restart` | Windows Services and drivers via SCM |
 | `winerr` | `winerr` | Decode Win32, HRESULT, and NTSTATUS codes (`FormatMessageW`) |
 | `evtx` | `evtx channels`, `evtx query`, `evtx tail`, `from evtx` | Live/offline Event Logs (`open foo.evtx` auto-dispatches) |
-| `pe` | `from pe`, `pe headers`, `pe sections`, `pe imports`, `pe exports`, `pe sig`, `pe strings` | PE32/PE32+ inspection, PDB info, entropy, Authenticode, strings |
+| `pe` | `from pe` (`from dll`, `from exe`, `from sys`), `pe headers`, `pe sections`, `pe imports`, `pe exports`, `pe sig`, `pe strings` | PE32/PE32+ inspection, PDB info, entropy, Authenticode, strings (`open foo.dll` auto-dispatches) |
 | `wmi` | `wmi query`, `wmi get`, `wmi classes` | WMI/CIM queries with native Nushell types |
 | `acl` | `acl get`, `acl ads`, `acl enrich` | Security descriptors/SDDL, NTFS ADS, `ls \| acl enrich` |
 | `clip` | `clip`, `clip get`, `clip set`, `clip formats`, `clip clear` | Unicode text, `CF_HDROP` file drops, tee-style piping (`-f md\|json\|...`) |

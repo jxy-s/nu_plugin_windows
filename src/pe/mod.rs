@@ -26,7 +26,10 @@ const STRING_ENCODINGS: &[(&str, &str)] = &[
 
 pub fn commands() -> Vec<Box<dyn PluginCommand<Plugin = WindowsPlugin>>> {
     vec![
-        Box::new(FromPe),
+        Box::new(FromPe("from pe")),
+        Box::new(FromPe("from dll")),
+        Box::new(FromPe("from exe")),
+        Box::new(FromPe("from sys")),
         Box::new(PeHeaders),
         Box::new(PeSections),
         Box::new(PeImports),
@@ -82,13 +85,14 @@ fn load_pe_from_arg_or_input(
 // from pe
 // ---------------------------------------------------------------------------
 
-struct FromPe;
+/// Registered once per file extension, because `open` dispatches to `from <extension>`.
+struct FromPe(&'static str);
 
 impl PluginCommand for FromPe {
     type Plugin = WindowsPlugin;
 
     fn name(&self) -> &str {
-        "from pe"
+        self.0
     }
 
     fn description(&self) -> &str {
