@@ -12,6 +12,8 @@ pub mod complete;
 mod etw;
 #[cfg(feature = "evtx")]
 mod evtx;
+#[cfg(feature = "net")]
+mod net;
 #[cfg(feature = "pe")]
 mod pe;
 #[cfg(feature = "pipe")]
@@ -76,6 +78,14 @@ impl Plugin for WindowsPlugin {
                 "Query and tail Windows Event Logs and .evtx files.",
             )));
             cmds.extend(evtx::commands());
+        }
+        #[cfg(feature = "net")]
+        {
+            cmds.push(Box::new(NamespaceCommand::new(
+                "net",
+                "Inspect active Windows TCP/UDP sockets and owning processes.",
+            )));
+            cmds.extend(net::commands());
         }
         #[cfg(feature = "pe")]
         {

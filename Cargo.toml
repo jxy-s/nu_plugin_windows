@@ -6,7 +6,7 @@ description = "Windows-native commands and formatters for Nushell"
 license = "MIT"
 
 [features]
-default = ["reg", "svc", "winerr", "evtx", "pe", "wmi", "acl", "clip", "cert", "etw", "proc", "pipe", "winobj"]
+default = ["reg", "svc", "winerr", "evtx", "pe", "wmi", "acl", "clip", "cert", "etw", "proc", "pipe", "winobj", "net"]
 reg = ["windows/Win32_System_Registry"]
 svc = ["windows/Win32_System_Services"]
 winerr = [
@@ -61,6 +61,11 @@ pipe = [
     "windows/Win32_System_LibraryLoader",
 ]
 winobj = ["windows/Win32_System_LibraryLoader"]
+net = [
+    "windows/Win32_NetworkManagement_IpHelper",
+    "windows/Win32_Networking_WinSock",
+    "windows/Win32_System_Diagnostics_ToolHelp",
+]
 
 [dependencies]
 chrono = { version = "0.4", default-features = false, features = ["std"] }
