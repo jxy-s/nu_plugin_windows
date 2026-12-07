@@ -326,6 +326,11 @@ impl SimplePluginCommand for PeSig {
                 SyntaxShape::Filepath,
                 "Path to the binary to verify.",
             )
+            .switch(
+                "revocation",
+                "Check certificate revocation online (default: offline cache-only).",
+                Some('r'),
+            )
             .input_output_type(Type::Nothing, Type::record())
             .category(Category::System)
     }
@@ -340,16 +345,27 @@ impl SimplePluginCommand for PeSig {
         let span = call.head;
         let raw_path: String = call.req(0)?;
         let path_span = call.nth(0).map(|v| v.span()).unwrap_or(span);
+        let check_revocation = call.has_flag("revocation")?;
         let full = resolve_path(engine, &raw_path, path_span)?;
 
-        if !full.exists() {
-            return Err(
-                LabeledError::new(format!("file not found: '{}'", full.display()))
-                    .with_label("path does not exist", path_span),
-            );
+        let file = std::fs::File::open(&full).map_err(|e| {
+            LabeledError::new(format!("failed to open '{}': {e}", full.display()))
+                .with_label("cannot open file", path_span)
+        })?;
+        let meta = file.metadata().map_err(|e| {
+            LabeledError::new(format!("failed to stat '{}': {e}", full.display()))
+                .with_label("metadata failed", path_span)
+        })?;
+        if !meta.is_file() {
+            return Err(LabeledError::new(format!(
+                "'{}' is not a regular file",
+                full.display()
+            ))
+            .with_label("expected a file", path_span));
         }
+        drop(file);
 
-        let info = verify_authenticode(&full.to_string_lossy());
+        let info = verify_authenticode(&full.to_string_lossy(), check_revocation);
         Ok(info.to_nu_value(span))
     }
 }
@@ -651,6 +667,40 @@ mod tests {
             .unwrap();
         let cmd_rec = cmd_sig.as_record().unwrap();
         assert!(cmd_rec.get("valid").unwrap().as_bool().unwrap());
+
+        // Non-PE file: win.ini should not report embedded/invalid (it is catalog-signed or unsigned).
+        let ini_sig = test
+            .eval(r"pe sig C:\Windows\win.ini")
+            .unwrap()
+            .into_value(nu_protocol::Span::test_data())
+            .unwrap();
+        let ini_rec = ini_sig.as_record().unwrap();
+        assert_ne!(
+            ini_rec.get("signed_by").unwrap().as_str().unwrap(),
+            "embedded"
+        );
+
+        // Fresh unsigned non-PE file must report none / unsigned.
+        let tmp_path = std::env::temp_dir().join(format!(
+            "nu_plugin_windows_unsigned_{}.txt",
+            std::process::id()
+        ));
+        std::fs::write(&tmp_path, b"not a signed file").unwrap();
+        let tmp_sig = test
+            .eval(&format!("pe sig '{}'", tmp_path.display()))
+            .unwrap()
+            .into_value(nu_protocol::Span::test_data())
+            .unwrap();
+        let _ = std::fs::remove_file(&tmp_path);
+        let tmp_rec = tmp_sig.as_record().unwrap();
+        assert_eq!(tmp_rec.get("signed_by").unwrap().as_str().unwrap(), "none");
+        assert_eq!(
+            tmp_rec.get("status").unwrap().as_str().unwrap(),
+            "unsigned"
+        );
+
+        // Directory must return an error, not embedded/invalid.
+        assert!(test.eval(r"pe sig C:\Windows").is_err());
 
         let strs = test
             .eval(r"pe strings C:\Windows\System32\ntdll.dll -s .rdata -m 12")

@@ -21,8 +21,9 @@ use windows::Win32::Security::Cryptography::{
 };
 use windows::Win32::Security::WinTrust::{
     WINTRUST_ACTION_GENERIC_VERIFY_V2, WINTRUST_CATALOG_INFO, WINTRUST_DATA, WINTRUST_DATA_0,
-    WINTRUST_FILE_INFO, WTD_CACHE_ONLY_URL_RETRIEVAL, WTD_CHOICE_CATALOG, WTD_CHOICE_FILE,
-    WTD_REVOKE_NONE, WTD_STATEACTION_CLOSE, WTD_STATEACTION_VERIFY, WTD_UI_NONE, WinVerifyTrust,
+    WINTRUST_DATA_PROVIDER_FLAGS, WINTRUST_FILE_INFO, WTD_CACHE_ONLY_URL_RETRIEVAL,
+    WTD_CHOICE_CATALOG, WTD_CHOICE_FILE, WTD_REVOKE_NONE, WTD_REVOKE_WHOLECHAIN,
+    WTD_STATEACTION_CLOSE, WTD_STATEACTION_VERIFY, WTD_UI_NONE, WinVerifyTrust,
 };
 use windows::Win32::Storage::FileSystem::{
     CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, OPEN_EXISTING,
@@ -100,7 +101,7 @@ fn trust_status_label(code: i32) -> &'static str {
     }
 }
 
-fn verify_embedded(path_wide: &[u16]) -> i32 {
+fn verify_embedded(path_wide: &[u16], check_revocation: bool) -> i32 {
     let mut file_info = WINTRUST_FILE_INFO {
         cbStruct: std::mem::size_of::<WINTRUST_FILE_INFO>() as u32,
         pcwszFilePath: PCWSTR(path_wide.as_ptr()),
@@ -108,16 +109,22 @@ fn verify_embedded(path_wide: &[u16]) -> i32 {
         pgKnownSubject: std::ptr::null_mut(),
     };
 
+    let (revoke_flags, prov_flags) = if check_revocation {
+        (WTD_REVOKE_WHOLECHAIN, WINTRUST_DATA_PROVIDER_FLAGS(0))
+    } else {
+        (WTD_REVOKE_NONE, WTD_CACHE_ONLY_URL_RETRIEVAL)
+    };
+
     let mut data = WINTRUST_DATA {
         cbStruct: std::mem::size_of::<WINTRUST_DATA>() as u32,
         dwUIChoice: WTD_UI_NONE,
-        fdwRevocationChecks: WTD_REVOKE_NONE,
+        fdwRevocationChecks: revoke_flags,
         dwUnionChoice: WTD_CHOICE_FILE,
         Anonymous: WINTRUST_DATA_0 {
             pFile: &mut file_info,
         },
         dwStateAction: WTD_STATEACTION_VERIFY,
-        dwProvFlags: WTD_CACHE_ONLY_URL_RETRIEVAL,
+        dwProvFlags: prov_flags,
         ..Default::default()
     };
 
@@ -143,7 +150,7 @@ fn verify_embedded(path_wide: &[u16]) -> i32 {
 }
 
 /// Fallback for Windows OS binaries whose Authenticode signature lives in a system `.cat` catalog.
-fn verify_catalog(path_wide: &[u16]) -> Option<(i32, String)> {
+fn verify_catalog(path_wide: &[u16], check_revocation: bool) -> Option<(i32, String)> {
     let file = unsafe {
         CreateFileW(
             PCWSTR(path_wide.as_ptr()),
@@ -242,16 +249,22 @@ fn verify_catalog(path_wide: &[u16]) -> Option<(i32, String)> {
         ..Default::default()
     };
 
+    let (revoke_flags, prov_flags) = if check_revocation {
+        (WTD_REVOKE_WHOLECHAIN, WINTRUST_DATA_PROVIDER_FLAGS(0))
+    } else {
+        (WTD_REVOKE_NONE, WTD_CACHE_ONLY_URL_RETRIEVAL)
+    };
+
     let mut data = WINTRUST_DATA {
         cbStruct: std::mem::size_of::<WINTRUST_DATA>() as u32,
         dwUIChoice: WTD_UI_NONE,
-        fdwRevocationChecks: WTD_REVOKE_NONE,
+        fdwRevocationChecks: revoke_flags,
         dwUnionChoice: WTD_CHOICE_CATALOG,
         Anonymous: WINTRUST_DATA_0 {
             pCatalog: &mut wtd_cat,
         },
         dwStateAction: WTD_STATEACTION_VERIFY,
-        dwProvFlags: WTD_CACHE_ONLY_URL_RETRIEVAL,
+        dwProvFlags: prov_flags,
         ..Default::default()
     };
 
@@ -427,12 +440,18 @@ fn cert_thumbprint(cert: *const CERT_CONTEXT) -> Option<String> {
     Some(buf.iter().map(|b| format!("{b:02X}")).collect())
 }
 
-pub fn verify_authenticode(path: &str) -> SignatureInfo {
-    let path_wide = to_wide(path);
-    let embedded_status = verify_embedded(&path_wide);
+pub fn verify_authenticode(path: &str, check_revocation: bool) -> SignatureInfo {
+    const TRUST_E_PROVIDER_UNKNOWN: i32 = 0x800B_0001u32 as i32;
+    const TRUST_E_SUBJECT_FORM_UNKNOWN: i32 = 0x800B_0003u32 as i32;
 
-    if embedded_status == TRUST_E_NOSIGNATURE.0 {
-        if let Some((cat_status, cat_path)) = verify_catalog(&path_wide) {
+    let path_wide = to_wide(path);
+    let embedded_status = verify_embedded(&path_wide, check_revocation);
+
+    if embedded_status == TRUST_E_NOSIGNATURE.0
+        || embedded_status == TRUST_E_SUBJECT_FORM_UNKNOWN
+        || embedded_status == TRUST_E_PROVIDER_UNKNOWN
+    {
+        if let Some((cat_status, cat_path)) = verify_catalog(&path_wide, check_revocation) {
             let cat_wide = to_wide(&cat_path);
             let meta = extract_signer_cert(&cat_wide);
             let (subject, issuer, thumbprint, not_before, not_after) = match meta {
