@@ -10,8 +10,8 @@ use windows::core::PCWSTR;
 
 use crate::WindowsPlugin;
 use crate::win_util::{
-    AlignedBuf, IoStatusBlock, NtQueryDirectoryFile, WinHandle, from_wide_slice, last_win32_error,
-    to_wide, win32_code_error,
+    AlignedBuf, IoStatusBlock, NtQueryDirectoryFile, RtlNtStatusToDosError, WinHandle,
+    from_wide_slice, last_win32_error, to_wide, win32_code_error,
 };
 
 pub fn commands() -> Vec<Box<dyn PluginCommand<Plugin = WindowsPlugin>>> {
@@ -88,7 +88,7 @@ fn list_named_pipes() -> Result<Vec<PipeEntry>, WIN32_ERROR> {
             break;
         }
         if status < 0 {
-            return Err(WIN32_ERROR(status as u32));
+            return Err(WIN32_ERROR(unsafe { RtlNtStatusToDosError(status) }));
         }
 
         let mut offset = 0usize;

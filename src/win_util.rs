@@ -181,6 +181,12 @@ unsafe extern "system" {
     ) -> i32;
 }
 
+#[link(name = "ntdll")]
+#[allow(dead_code)]
+unsafe extern "system" {
+    pub fn RtlNtStatusToDosError(status: i32) -> u32;
+}
+
 /// Convert a Win32 `PSID` to its `S-1-5-...` string form.
 #[cfg(any(feature = "acl", feature = "proc"))]
 pub fn sid_to_string(sid: windows::Win32::Security::PSID) -> Option<String> {

@@ -6,11 +6,11 @@ use windows::Win32::System::Diagnostics::Debug::{
     FormatMessageW,
 };
 use windows::Win32::System::LibraryLoader::{
-    GetModuleHandleW, GetProcAddress, LOAD_LIBRARY_AS_DATAFILE, LoadLibraryExW,
+    GetModuleHandleW, LOAD_LIBRARY_AS_DATAFILE, LoadLibraryExW,
 };
-use windows::core::{PCSTR, PCWSTR, PWSTR};
+use windows::core::{PCWSTR, PWSTR};
 
-use crate::win_util::to_wide;
+use crate::win_util::{RtlNtStatusToDosError, to_wide};
 
 /// RAII wrapper around a dynamically loaded datafile `HMODULE`.
 struct LoadedModule(HMODULE);
@@ -37,12 +37,9 @@ fn get_ntdll_handle() -> Option<HMODULE> {
     unsafe { GetModuleHandleW(PCWSTR(wide.as_ptr())).ok() }
 }
 
-/// Call `ntdll!RtlNtStatusToDosError` dynamically to map an NTSTATUS to its Win32 equivalent.
+/// Map an NTSTATUS to its Win32 equivalent, or `None` if it has none.
 pub fn ntstatus_to_win32(status: u32) -> Option<u32> {
-    let ntdll = get_ntdll_handle()?;
-    let proc = unsafe { GetProcAddress(ntdll, PCSTR(c"RtlNtStatusToDosError".as_ptr().cast()))? };
-    let func: unsafe extern "system" fn(i32) -> u32 = unsafe { std::mem::transmute(proc) };
-    let dos = unsafe { func(status as i32) };
+    let dos = unsafe { RtlNtStatusToDosError(status as i32) };
     if dos == ERROR_MR_MID_NOT_FOUND.0 {
         None
     } else {
