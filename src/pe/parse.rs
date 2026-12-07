@@ -2,9 +2,10 @@ use chrono::{DateTime, FixedOffset, Utc};
 use nu_protocol::{Record, Span, Value, record};
 use pelite::pe32::Pe as Pe32Trait;
 use pelite::pe64::Pe as Pe64Trait;
-use pelite::pe64::exports::Export;
 use pelite::pe64::imports::Import;
 use pelite::{PeFile, Wrap};
+
+const MAX_IMPORTS: usize = 50_000;
 
 pub struct PeSummary {
     pub format: &'static str,
@@ -21,6 +22,7 @@ pub struct PeSummary {
     pub pdb: Option<PdbInfo>,
     pub version: Option<Vec<(String, String)>>,
     pub has_signature: bool,
+    pub imports_truncated: bool,
     pub sections: Vec<SectionInfo>,
     pub imports: Vec<ImportInfo>,
     pub exports: Vec<ExportInfo>,
@@ -136,6 +138,185 @@ pub fn parse_pe(bytes: &[u8]) -> Result<PeSummary, String> {
     }
 }
 
+fn push_import(imports: &mut Vec<ImportInfo>, truncated: &mut bool, item: ImportInfo) -> bool {
+    if imports.len() >= MAX_IMPORTS {
+        *truncated = true;
+        return false;
+    }
+    imports.push(item);
+    true
+}
+
+fn decode_thunk64(
+    pe: pelite::pe64::PeFile<'_>,
+    dll: &str,
+    thunk: u64,
+    delay_load: bool,
+) -> ImportInfo {
+    if (thunk & (1u64 << 63)) != 0 {
+        ImportInfo {
+            dll: dll.to_string(),
+            name: None,
+            ordinal: Some((thunk & 0xFFFF) as u16),
+            delay_load,
+        }
+    } else {
+        let name = u32::try_from(thunk)
+            .ok()
+            .and_then(|rva| rva.checked_add(2))
+            .and_then(|name_rva| pe.derva_c_str(name_rva).ok())
+            .and_then(|s| s.to_str().ok())
+            .map(|s| s.to_string());
+        ImportInfo {
+            dll: dll.to_string(),
+            name,
+            ordinal: None,
+            delay_load,
+        }
+    }
+}
+
+fn decode_thunk32(
+    pe: pelite::pe32::PeFile<'_>,
+    dll: &str,
+    thunk: u32,
+    delay_load: bool,
+) -> ImportInfo {
+    if (thunk & (1u32 << 31)) != 0 {
+        ImportInfo {
+            dll: dll.to_string(),
+            name: None,
+            ordinal: Some((thunk & 0xFFFF) as u16),
+            delay_load,
+        }
+    } else {
+        let name = thunk
+            .checked_add(2)
+            .and_then(|name_rva| pe.derva_c_str(name_rva).ok())
+            .and_then(|s| s.to_str().ok())
+            .map(|s| s.to_string());
+        ImportInfo {
+            dll: dll.to_string(),
+            name,
+            ordinal: None,
+            delay_load,
+        }
+    }
+}
+
+fn extract_delay_imports64(
+    pe: pelite::pe64::PeFile<'_>,
+    imports: &mut Vec<ImportInfo>,
+    truncated: &mut bool,
+) {
+    let Some(dir) = pe
+        .data_directory()
+        .get(pelite::image::IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT)
+    else {
+        return;
+    };
+    if dir.VirtualAddress == 0 || dir.Size < 32 {
+        return;
+    }
+    let mut off = dir.VirtualAddress;
+    while !*truncated {
+        let Ok(raw) = pe.derva_slice::<u32>(off, 8) else {
+            break;
+        };
+        let gr_attrs = raw[0];
+        let rva_dll = raw[1];
+        let rva_int = raw[4];
+        if rva_dll == 0 {
+            break;
+        }
+        // Only RVA-based delay descriptors (grAttrs bit 0 = 1) are valid in PE32+.
+        if (gr_attrs & 1) != 0 && rva_int != 0 {
+            let dll = pe
+                .derva_c_str(rva_dll)
+                .ok()
+                .and_then(|s| s.to_str().ok())
+                .unwrap_or("")
+                .to_string();
+            let mut thunk_rva = rva_int;
+            while !*truncated {
+                let Ok(val) = pe.derva::<u64>(thunk_rva) else {
+                    break;
+                };
+                if *val == 0 {
+                    break;
+                }
+                if !push_import(imports, truncated, decode_thunk64(pe, &dll, *val, true)) {
+                    break;
+                }
+                let Some(next) = thunk_rva.checked_add(8) else {
+                    break;
+                };
+                thunk_rva = next;
+            }
+        }
+        let Some(next_off) = off.checked_add(32) else {
+            break;
+        };
+        off = next_off;
+    }
+}
+
+fn extract_delay_imports32(
+    pe: pelite::pe32::PeFile<'_>,
+    imports: &mut Vec<ImportInfo>,
+    truncated: &mut bool,
+) {
+    let Some(dir) = pe
+        .data_directory()
+        .get(pelite::image::IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT)
+    else {
+        return;
+    };
+    if dir.VirtualAddress == 0 || dir.Size < 32 {
+        return;
+    }
+    let mut off = dir.VirtualAddress;
+    while !*truncated {
+        let Ok(raw) = pe.derva_slice::<u32>(off, 8) else {
+            break;
+        };
+        let gr_attrs = raw[0];
+        let rva_dll = raw[1];
+        let rva_int = raw[4];
+        if rva_dll == 0 {
+            break;
+        }
+        if (gr_attrs & 1) != 0 && rva_int != 0 {
+            let dll = pe
+                .derva_c_str(rva_dll)
+                .ok()
+                .and_then(|s| s.to_str().ok())
+                .unwrap_or("")
+                .to_string();
+            let mut thunk_rva = rva_int;
+            while !*truncated {
+                let Ok(val) = pe.derva::<u32>(thunk_rva) else {
+                    break;
+                };
+                if *val == 0 {
+                    break;
+                }
+                if !push_import(imports, truncated, decode_thunk32(pe, &dll, *val, true)) {
+                    break;
+                }
+                let Some(next) = thunk_rva.checked_add(4) else {
+                    break;
+                };
+                thunk_rva = next;
+            }
+        }
+        let Some(next_off) = off.checked_add(32) else {
+            break;
+        };
+        off = next_off;
+    }
+}
+
 fn extract_pe64(pe: pelite::pe64::PeFile<'_>, bytes: &[u8]) -> PeSummary {
     let fh = pe.file_header();
     let oh = pe.optional_header();
@@ -143,44 +324,86 @@ fn extract_pe64(pe: pelite::pe64::PeFile<'_>, bytes: &[u8]) -> PeSummary {
     let sections = extract_sections(pe.section_headers().iter(), bytes);
 
     let mut imports = Vec::new();
+    let mut imports_truncated = false;
     if let Ok(imp) = pe.imports() {
         for desc in imp {
+            if imports_truncated {
+                break;
+            }
             let dll = desc
                 .dll_name()
                 .map(|s| s.to_str().unwrap_or(""))
                 .unwrap_or("")
                 .to_string();
-            if let Ok(iat) = desc.int() {
-                for entry in iat.flatten() {
-                    imports.push(import_entry(&dll, entry, false));
+            if let Ok(int_iter) = desc.int() {
+                for entry in int_iter.flatten() {
+                    if !push_import(
+                        &mut imports,
+                        &mut imports_truncated,
+                        import_entry(&dll, entry, false),
+                    ) {
+                        break;
+                    }
+                }
+            } else if let Ok(iat_iter) = desc.iat() {
+                for &thunk in iat_iter {
+                    if thunk == 0 {
+                        break;
+                    }
+                    if !push_import(
+                        &mut imports,
+                        &mut imports_truncated,
+                        decode_thunk64(pe, &dll, thunk, false),
+                    ) {
+                        break;
+                    }
                 }
             }
         }
     }
+    extract_delay_imports64(pe, &mut imports, &mut imports_truncated);
 
     let mut exports = Vec::new();
     if let Ok(exp) = pe.exports() {
         if let Ok(by) = exp.by() {
-            let base = by.ordinal_base();
-            let count = by.functions().len();
-            for i in 0..count {
-                let ord = base.saturating_add(i as u16);
-                let Ok(sym) = by.ordinal(ord) else {
+            let base = by.ordinal_base() as u32;
+            let funcs = by.functions();
+            let mut names_by_idx: Vec<Option<String>> = vec![None; funcs.len()];
+            for (&name_rva, &fn_idx) in by.names().iter().zip(by.name_indices().iter()) {
+                let idx = fn_idx as usize;
+                if idx < names_by_idx.len() && names_by_idx[idx].is_none() {
+                    names_by_idx[idx] = pe
+                        .derva_c_str(name_rva)
+                        .ok()
+                        .and_then(|s| s.to_str().ok())
+                        .map(|s| s.to_string());
+                }
+            }
+            let exp_dir = pe
+                .data_directory()
+                .get(pelite::image::IMAGE_DIRECTORY_ENTRY_EXPORT);
+            let (exp_start, exp_end) = exp_dir
+                .map(|d| (d.VirtualAddress, d.VirtualAddress.saturating_add(d.Size)))
+                .unwrap_or((0, 0));
+
+            for (i, &fn_rva) in funcs.iter().enumerate() {
+                if fn_rva == 0 {
                     continue;
-                };
-                let name = match by.name_lookup(i) {
-                    Ok(Import::ByName { name, .. }) => {
-                        Some(name.to_str().unwrap_or("").to_string())
-                    }
-                    _ => None,
-                };
-                let (rva, forwarder) = match sym {
-                    Export::Symbol(r) => (Some(*r), None),
-                    Export::Forward(f) => (None, Some(f.to_str().unwrap_or("").to_string())),
+                }
+                let ord = base.saturating_add(i as u32);
+                let (rva, forwarder) = if fn_rva >= exp_start && fn_rva < exp_end {
+                    let fwd = pe
+                        .derva_c_str(fn_rva)
+                        .ok()
+                        .and_then(|s| s.to_str().ok())
+                        .map(|s| s.to_string());
+                    (None, fwd)
+                } else {
+                    (Some(fn_rva), None)
                 };
                 exports.push(ExportInfo {
-                    ordinal: ord as u32,
-                    name,
+                    ordinal: ord,
+                    name: names_by_idx[i].take(),
                     rva,
                     forwarder,
                 });
@@ -225,6 +448,7 @@ fn extract_pe64(pe: pelite::pe64::PeFile<'_>, bytes: &[u8]) -> PeSummary {
         pdb,
         version,
         has_signature,
+        imports_truncated,
         sections,
         imports,
         exports,
@@ -238,44 +462,86 @@ fn extract_pe32(pe: pelite::pe32::PeFile<'_>, bytes: &[u8]) -> PeSummary {
     let sections = extract_sections(pe.section_headers().iter(), bytes);
 
     let mut imports = Vec::new();
+    let mut imports_truncated = false;
     if let Ok(imp) = pe.imports() {
         for desc in imp {
+            if imports_truncated {
+                break;
+            }
             let dll = desc
                 .dll_name()
                 .map(|s| s.to_str().unwrap_or(""))
                 .unwrap_or("")
                 .to_string();
-            if let Ok(iat) = desc.int() {
-                for entry in iat.flatten() {
-                    imports.push(import_entry(&dll, entry, false));
+            if let Ok(int_iter) = desc.int() {
+                for entry in int_iter.flatten() {
+                    if !push_import(
+                        &mut imports,
+                        &mut imports_truncated,
+                        import_entry(&dll, entry, false),
+                    ) {
+                        break;
+                    }
+                }
+            } else if let Ok(iat_iter) = desc.iat() {
+                for &thunk in iat_iter {
+                    if thunk == 0 {
+                        break;
+                    }
+                    if !push_import(
+                        &mut imports,
+                        &mut imports_truncated,
+                        decode_thunk32(pe, &dll, thunk, false),
+                    ) {
+                        break;
+                    }
                 }
             }
         }
     }
+    extract_delay_imports32(pe, &mut imports, &mut imports_truncated);
 
     let mut exports = Vec::new();
     if let Ok(exp) = pe.exports() {
         if let Ok(by) = exp.by() {
-            let base = by.ordinal_base();
-            let count = by.functions().len();
-            for i in 0..count {
-                let ord = base.saturating_add(i as u16);
-                let Ok(sym) = by.ordinal(ord) else {
+            let base = by.ordinal_base() as u32;
+            let funcs = by.functions();
+            let mut names_by_idx: Vec<Option<String>> = vec![None; funcs.len()];
+            for (&name_rva, &fn_idx) in by.names().iter().zip(by.name_indices().iter()) {
+                let idx = fn_idx as usize;
+                if idx < names_by_idx.len() && names_by_idx[idx].is_none() {
+                    names_by_idx[idx] = pe
+                        .derva_c_str(name_rva)
+                        .ok()
+                        .and_then(|s| s.to_str().ok())
+                        .map(|s| s.to_string());
+                }
+            }
+            let exp_dir = pe
+                .data_directory()
+                .get(pelite::image::IMAGE_DIRECTORY_ENTRY_EXPORT);
+            let (exp_start, exp_end) = exp_dir
+                .map(|d| (d.VirtualAddress, d.VirtualAddress.saturating_add(d.Size)))
+                .unwrap_or((0, 0));
+
+            for (i, &fn_rva) in funcs.iter().enumerate() {
+                if fn_rva == 0 {
                     continue;
-                };
-                let name = match by.name_lookup(i) {
-                    Ok(Import::ByName { name, .. }) => {
-                        Some(name.to_str().unwrap_or("").to_string())
-                    }
-                    _ => None,
-                };
-                let (rva, forwarder) = match sym {
-                    Export::Symbol(r) => (Some(*r), None),
-                    Export::Forward(f) => (None, Some(f.to_str().unwrap_or("").to_string())),
+                }
+                let ord = base.saturating_add(i as u32);
+                let (rva, forwarder) = if fn_rva >= exp_start && fn_rva < exp_end {
+                    let fwd = pe
+                        .derva_c_str(fn_rva)
+                        .ok()
+                        .and_then(|s| s.to_str().ok())
+                        .map(|s| s.to_string());
+                    (None, fwd)
+                } else {
+                    (Some(fn_rva), None)
                 };
                 exports.push(ExportInfo {
-                    ordinal: ord as u32,
-                    name,
+                    ordinal: ord,
+                    name: names_by_idx[i].take(),
                     rva,
                     forwarder,
                 });
@@ -320,6 +586,7 @@ fn extract_pe32(pe: pelite::pe32::PeFile<'_>, bytes: &[u8]) -> PeSummary {
         pdb,
         version,
         has_signature,
+        imports_truncated,
         sections,
         imports,
         exports,
@@ -610,6 +877,7 @@ impl PeSummary {
                 "has_signature" => Value::bool(self.has_signature, span),
                 "section_count" => Value::int(self.sections.len() as i64, span),
                 "import_count" => Value::int(self.imports.len() as i64, span),
+                "imports_truncated" => Value::bool(self.imports_truncated, span),
                 "export_count" => Value::int(self.exports.len() as i64, span),
             },
             span,
@@ -716,7 +984,7 @@ impl PeSummary {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_pe;
+    use super::{Pe32Trait, Pe64Trait, parse_pe};
 
     fn load_version_dll() -> Vec<u8> {
         std::fs::read(r"C:\Windows\System32\version.dll").expect("read version.dll")
@@ -775,5 +1043,37 @@ mod tests {
             .err()
             .expect("should reject overflowing data directory");
         assert!(err.contains("overflows u32"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn parses_delay_load_imports_on_shell32() {
+        let bytes = std::fs::read(r"C:\Windows\System32\shell32.dll").expect("read shell32.dll");
+        let summary = parse_pe(&bytes).expect("parse shell32.dll");
+        assert!(
+            summary.imports.iter().any(|i| i.delay_load),
+            "expected delay-load imports in shell32.dll"
+        );
+    }
+
+    #[test]
+    fn falls_back_to_first_thunk_when_oft_is_zero() {
+        let mut bytes = load_version_dll();
+        let baseline = parse_pe(&bytes).expect("parse baseline version.dll");
+        assert!(!baseline.imports.is_empty());
+
+        // Zero OriginalFirstThunk in the first IMAGE_IMPORT_DESCRIPTOR.
+        let file = pelite::PeFile::from_bytes(&bytes).unwrap();
+        let import_rva = match file {
+            pelite::Wrap::T64(pe) => pe.data_directory()[pelite::image::IMAGE_DIRECTORY_ENTRY_IMPORT].VirtualAddress,
+            pelite::Wrap::T32(pe) => pe.data_directory()[pelite::image::IMAGE_DIRECTORY_ENTRY_IMPORT].VirtualAddress,
+        };
+        let import_off = match file {
+            pelite::Wrap::T64(pe) => pe.rva_to_file_offset(import_rva).unwrap(),
+            pelite::Wrap::T32(pe) => pe.rva_to_file_offset(import_rva).unwrap(),
+        };
+        bytes[import_off..import_off + 4].copy_from_slice(&0u32.to_le_bytes());
+
+        let patched = parse_pe(&bytes).expect("parse version.dll with zeroed OFT");
+        assert!(!patched.imports.is_empty());
     }
 }
