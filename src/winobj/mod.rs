@@ -13,7 +13,7 @@ use windows::core::{PCSTR, PCWSTR};
 
 use crate::WindowsPlugin;
 use crate::complete::{positional_prefix, quote_if_needed, suggestion};
-use crate::win_util::{from_wide_slice, to_wide};
+use crate::win_util::{complete_kernel_object_types, from_wide_slice, to_wide};
 
 pub fn commands() -> Vec<Box<dyn PluginCommand<Plugin = WindowsPlugin>>> {
     vec![Box::new(WinObj)]
@@ -296,6 +296,12 @@ impl SimplePluginCommand for WinObj {
     fn signature(&self) -> Signature {
         Signature::build(SimplePluginCommand::name(self))
             .optional("path", SyntaxShape::String, r"NT Object Manager directory path (default: '\').")
+            .named(
+                "type",
+                SyntaxShape::String,
+                "Filter by NT object type (e.g. SymbolicLink, Directory, Device, Mutant).",
+                Some('t'),
+            )
             .input_output_type(Type::Nothing, Type::table())
             .category(Category::System)
     }
@@ -310,6 +316,7 @@ impl SimplePluginCommand for WinObj {
         let span = call.head;
         let path: String = call.opt(0)?.unwrap_or_else(|| "\\".into());
         let path_span = call.nth(0).map(|v| v.span()).unwrap_or(span);
+        let type_filter: Option<String> = call.get_flag("type")?;
 
         let entries = list_object_directory(&path, true).map_err(|status| {
             LabeledError::new(format!(
@@ -321,6 +328,10 @@ impl SimplePluginCommand for WinObj {
 
         let rows: Vec<Value> = entries
             .into_iter()
+            .filter(|e| match &type_filter {
+                Some(want) => e.obj_type.eq_ignore_ascii_case(want),
+                None => true,
+            })
             .map(|e| {
                 let target_val = match e.target {
                     Some(t) => Value::string(t, span),
@@ -351,6 +362,7 @@ impl SimplePluginCommand for WinObj {
     ) -> Option<Vec<DynamicSuggestion>> {
         match arg_type {
             ArgType::Positional(0) => complete_nt_path(&positional_prefix(&call, 0)),
+            ArgType::Flag(f) if f == "type" => complete_kernel_object_types(),
             _ => None,
         }
     }

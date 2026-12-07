@@ -9,27 +9,13 @@ use nu_protocol::{
 };
 
 use crate::WindowsPlugin;
-use crate::complete::{positional_prefix, static_suggestions, suggestion};
-use crate::win_util::win32_code_error;
+use crate::complete::{positional_prefix, suggestion};
+use crate::win_util::{complete_kernel_object_types, win32_code_error};
 
 use win32::{
     HandleQueryOptions, close_remote_handle, get_token_detail, inspect_process_basic, list_handles,
     list_modules, list_process_ids_fast, list_processes,
 };
-
-const HANDLE_TYPES: &[(&str, &str)] = &[
-    ("File", "Files, directories, pipes, devices"),
-    ("Key", "Registry keys"),
-    ("Mutant", "Mutexes"),
-    ("Section", "Memory-mapped sections"),
-    ("Event", "Event synchronization objects"),
-    ("Semaphore", "Semaphore objects"),
-    ("Directory", "Object Manager directories"),
-    ("Process", "Process handles"),
-    ("Thread", "Thread handles"),
-    ("Token", "Access tokens"),
-    ("ALPC Port", "ALPC IPC ports"),
-];
 
 fn complete_pid(call: &DynamicCompletionCall) -> Option<Vec<DynamicSuggestion>> {
     let prefix = positional_prefix(call, 0);
@@ -442,7 +428,7 @@ impl SimplePluginCommand for ProcHandles {
     ) -> Option<Vec<DynamicSuggestion>> {
         match arg_type {
             ArgType::Positional(0) => complete_pid(&call),
-            ArgType::Flag(f) if f == "type" => static_suggestions(HANDLE_TYPES),
+            ArgType::Flag(f) if f == "type" => complete_kernel_object_types(),
             _ => None,
         }
     }
