@@ -523,6 +523,9 @@ mod tests {
         assert_eq!(hr.kind, ErrorKind::HResult);
         assert_eq!(hr.facility, Some(7));
         assert_eq!(hr.win32_equiv, Some(5));
+        assert_eq!(hresult_facility_name(7), Some("FACILITY_WIN32"));
+        assert_eq!(ntstatus_facility_name(0x1C), Some("FACILITY_FILTER_MANAGER"));
+        assert_eq!(ntstatus_facility_name(0x23), Some("FACILITY_NDIS_ERROR_CODE"));
         assert!(hr.message.is_some());
 
         let winhttp_hr = decode_auto(0x8007_2EE2, None);

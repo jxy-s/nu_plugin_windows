@@ -355,4 +355,18 @@ mod tests {
         assert_eq!(items[0].as_str().unwrap(), "first");
         assert_eq!(items[1].as_str().unwrap(), "second");
     }
+
+    #[test]
+    fn parses_binary_payload_in_event_data() {
+        let xml = r#"<Event>
+  <System><Provider Name="Test"/><EventID>100</EventID><Level>0</Level></System>
+  <EventData>
+    <Data Name="Key">val</Data>
+    <Binary>DEADBEEF</Binary>
+  </EventData>
+</Event>"#;
+        let parsed = parse_event_xml(xml);
+        assert!(parsed.data.iter().any(|(k, v)| k == "Binary" && v == "DEADBEEF"));
+        assert!(parsed.data.iter().any(|(k, v)| k == "Key" && v == "val"));
+    }
 }

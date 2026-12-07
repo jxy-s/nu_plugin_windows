@@ -475,3 +475,19 @@ impl AclInfo {
         )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decode_file_rights_preserves_extra_bits() {
+        // RX (0x0012_00A9) + WRITE_DATA (0x0000_0002), as on C:\Windows\Tasks.
+        let rights = decode_file_rights(0x0012_00AB);
+        assert!(rights.contains(&"read_execute"), "got {rights:?}");
+        assert!(rights.contains(&"write_data"), "got {rights:?}");
+
+        let full = decode_file_rights(0x001F_01FF);
+        assert_eq!(full, vec!["full_control"]);
+    }
+}

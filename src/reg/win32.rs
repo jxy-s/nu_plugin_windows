@@ -740,5 +740,11 @@ mod tests {
 
         let q = RegValueData::Qword(0x1122_3344_5566_7788);
         assert_eq!(RegValueData::decode(RegValueKind::Qword, &q.to_bytes()), q);
+
+        let n = RegValueData::None(vec![1, 2, 3, 4]);
+        assert_eq!(RegValueData::decode(RegValueKind::None, &n.to_bytes()), n);
+
+        let l = RegValueData::Link(r"\Registry\Machine\Software".into());
+        assert_eq!(RegValueData::decode(RegValueKind::Link, &l.to_bytes()), l);
     }
 }
