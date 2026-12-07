@@ -19,7 +19,7 @@ evtx = [
     "windows/Win32_System_Threading",
 ]
 pe = [
-    "dep:pelite",
+    "dep:object",
     "windows/Win32_Security_Cryptography",
     "windows/Win32_Security_Cryptography_Catalog",
     "windows/Win32_Security_WinTrust",
@@ -71,7 +71,7 @@ net = [
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 nu-plugin = "0.117.0"
 nu-protocol = "0.117.0"
-pelite = { version = "0.10", optional = true }
+object = { version = "0.41", default-features = false, features = ["read_core", "pe"], optional = true }
 quick-xml = { version = "0.37", optional = true }
 windows = { version = "0.62", features = ["Win32_Foundation"] }
 

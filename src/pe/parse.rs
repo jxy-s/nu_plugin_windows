@@ -1,9 +1,12 @@
 use chrono::{DateTime, FixedOffset, Utc};
 use nu_protocol::{Record, Span, Value, record};
-use pelite::pe32::Pe as Pe32Trait;
-use pelite::pe64::Pe as Pe64Trait;
-use pelite::pe64::imports::Import;
-use pelite::{PeFile, Wrap};
+use object::pe;
+use object::pod::{self, Pod};
+use object::read::pe::{
+    ImageNtHeaders, ImageOptionalHeader, ImageThunkData, ResourceDirectory, SectionTable,
+    optional_header_magic,
+};
+use object::{LittleEndian as LE, U16, U32};
 
 const MAX_IMPORTS: usize = 50_000;
 
@@ -60,82 +63,158 @@ pub struct ExportInfo {
     pub forwarder: Option<String>,
 }
 
-fn validate_pe_alignment(
-    sections: &pelite::pe64::headers::SectionHeaders,
-    data_dirs: &[pelite::image::IMAGE_DATA_DIRECTORY],
-) -> Result<(), String> {
-    for sec in sections.iter() {
-        if sec.PointerToRawData % 8 != 0 || sec.VirtualAddress % 8 != 0 {
-            return Err(format!(
-                "malformed PE binary: unaligned section (raw_offset={:#x}, va={:#x})",
-                sec.PointerToRawData, sec.VirtualAddress
-            ));
+/// A PE file addressed by RVA. Section and directory fields are attacker-controlled, so every
+/// read is bounds-checked against the file and nothing assumes alignment.
+struct Image<'d> {
+    data: &'d [u8],
+    sections: SectionTable<'d>,
+    size_of_headers: u32,
+}
+
+impl<'d> Image<'d> {
+    /// File bytes from `rva` to the end of the section holding it. An address below the first
+    /// section maps to the headers one to one, as the loader maps them. RVA 0 means "absent"
+    /// throughout the format and resolves to nothing.
+    fn at(&self, rva: u32) -> Option<&'d [u8]> {
+        if rva == 0 {
+            return None;
         }
-    }
-    for (idx, dir) in data_dirs.iter().enumerate() {
-        if dir.Size > 0 && dir.VirtualAddress.checked_add(dir.Size).is_none() {
-            return Err(format!(
-                "malformed PE binary: data directory {idx} overflows u32"
-            ));
+        for section in self.sections.iter() {
+            let raw_size = section.size_of_raw_data.get(LE);
+            let virtual_size = section.virtual_size.get(LE);
+            // The loader maps SizeOfRawData bytes when VirtualSize is zero.
+            let size = if virtual_size == 0 {
+                raw_size
+            } else {
+                raw_size.min(virtual_size)
+            };
+            let Some(offset) = rva.checked_sub(section.virtual_address.get(LE)) else {
+                continue;
+            };
+            if offset < size {
+                let start =
+                    (section.pointer_to_raw_data.get(LE) as usize).checked_add(offset as usize)?;
+                let end = start
+                    .checked_add((size - offset) as usize)?
+                    .min(self.data.len());
+                return self.data.get(start..end);
+            }
         }
-    }
-    const CHECKED_DIRS: &[usize] = &[
-        pelite::image::IMAGE_DIRECTORY_ENTRY_EXPORT,
-        pelite::image::IMAGE_DIRECTORY_ENTRY_IMPORT,
-        pelite::image::IMAGE_DIRECTORY_ENTRY_RESOURCE,
-        pelite::image::IMAGE_DIRECTORY_ENTRY_DEBUG,
-        pelite::image::IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT,
-    ];
-    for &idx in CHECKED_DIRS {
-        if let Some(dir) = data_dirs.get(idx)
-            && dir.Size > 0
-            && dir.VirtualAddress % 4 != 0
-        {
-            return Err(format!(
-                "malformed PE binary: unaligned data directory {idx} (rva={:#x})",
-                dir.VirtualAddress
-            ));
+        if rva < self.size_of_headers {
+            let end = (self.size_of_headers as usize).min(self.data.len());
+            return self.data.get(rva as usize..end);
         }
+        None
     }
-    Ok(())
+
+    fn read<T: Pod>(&self, rva: u32) -> Option<&'d T> {
+        pod::from_bytes(self.at(rva)?).ok().map(|(value, _)| value)
+    }
+
+    /// Up to `count` items at `rva`, cut short at the end of the section holding them.
+    fn slice<T: Pod>(&self, rva: u32, count: usize) -> &'d [T] {
+        let Some(data) = self.at(rva) else {
+            return &[];
+        };
+        let count = count.min(data.len() / std::mem::size_of::<T>());
+        pod::slice_from_bytes(data, count)
+            .map(|(items, _)| items)
+            .unwrap_or(&[])
+    }
+
+    /// Consecutive `T` records starting at `rva`, to the end of the section holding them.
+    /// Callers stop at the terminator their table defines.
+    fn records<T: Pod>(&self, rva: u32) -> impl Iterator<Item = &'d T> + use<'d, T> {
+        let mut data = self.at(rva).unwrap_or(&[]);
+        std::iter::from_fn(move || {
+            let (record, rest) = pod::from_bytes::<T>(data).ok()?;
+            data = rest;
+            Some(record)
+        })
+    }
+
+    fn c_str(&self, rva: u32) -> Option<String> {
+        let data = self.at(rva)?;
+        let len = data.iter().position(|&b| b == 0)?;
+        Some(String::from_utf8_lossy(&data[..len]).into_owned())
+    }
 }
 
 pub fn parse_pe(bytes: &[u8]) -> Result<PeSummary, String> {
-    if bytes.len() >= 64 {
-        let e_lfanew = u32::from_le_bytes([bytes[60], bytes[61], bytes[62], bytes[63]]);
-        if !e_lfanew.is_multiple_of(4) {
-            return Err(format!(
-                "malformed PE binary: unaligned PE header offset ({e_lfanew:#x})"
-            ));
-        }
+    let magic = optional_header_magic(bytes).map_err(|e| format!("invalid PE binary: {e}"))?;
+    match magic {
+        pe::IMAGE_NT_OPTIONAL_HDR32_MAGIC => extract::<pe::ImageNtHeaders32>(bytes, "PE32"),
+        pe::IMAGE_NT_OPTIONAL_HDR64_MAGIC => extract::<pe::ImageNtHeaders64>(bytes, "PE32+"),
+        other => Err(format!(
+            "invalid PE binary: unknown optional header magic {other:#06x}"
+        )),
     }
-    // pelite casts slices to up to 8-byte-aligned header/table structs.
-    let aligned: Vec<u64> = {
-        let words = bytes.len().div_ceil(8);
-        let mut buf = vec![0u64; words];
-        let dst =
-            unsafe { std::slice::from_raw_parts_mut(buf.as_mut_ptr().cast::<u8>(), bytes.len()) };
-        dst.copy_from_slice(bytes);
-        buf
+}
+
+fn extract<Pe: ImageNtHeaders>(bytes: &[u8], format: &'static str) -> Result<PeSummary, String> {
+    let invalid = |e: object::read::Error| format!("invalid PE binary: {e}");
+    let dos = pe::ImageDosHeader::parse(bytes).map_err(invalid)?;
+    let mut offset = u64::from(dos.nt_headers_offset());
+    let (nt, directories) = Pe::parse(bytes, &mut offset).map_err(invalid)?;
+    let sections = nt.sections(bytes, offset).map_err(invalid)?;
+    let fh = nt.file_header();
+    let oh = nt.optional_header();
+    let image = Image {
+        data: bytes,
+        sections,
+        size_of_headers: oh.size_of_headers(),
     };
-    let slice = unsafe { std::slice::from_raw_parts(aligned.as_ptr().cast::<u8>(), bytes.len()) };
-    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let file = PeFile::from_bytes(slice).map_err(|e| format!("invalid PE binary: {e}"))?;
-        match file {
-            Wrap::T32(pe) => {
-                validate_pe_alignment(pe.section_headers(), pe.data_directory())?;
-                Ok(extract_pe32(pe, slice))
-            }
-            Wrap::T64(pe) => {
-                validate_pe_alignment(pe.section_headers(), pe.data_directory())?;
-                Ok(extract_pe64(pe, slice))
-            }
-        }
-    }));
-    match res {
-        Ok(r) => r,
-        Err(_) => Err("malformed PE binary caused parser abort".into()),
+    let directory = |index: usize| {
+        directories
+            .get(index)
+            .map(|d| (d.virtual_address.get(LE), d.size.get(LE)))
+    };
+
+    let mut imports = Vec::new();
+    let mut imports_truncated = false;
+    if let Some((rva, _)) = directory(pe::IMAGE_DIRECTORY_ENTRY_IMPORT) {
+        read_imports::<Pe>(&image, rva, &mut imports, &mut imports_truncated);
     }
+    if let Some((rva, _)) = directory(pe::IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT) {
+        read_delay_imports::<Pe>(&image, rva, &mut imports, &mut imports_truncated);
+    }
+
+    let exports = directory(pe::IMAGE_DIRECTORY_ENTRY_EXPORT)
+        .map(|(rva, size)| read_exports(&image, rva, size))
+        .unwrap_or_default();
+    let pdb = directory(pe::IMAGE_DIRECTORY_ENTRY_DEBUG)
+        .and_then(|(rva, size)| read_pdb(&image, rva, size));
+    let version = directory(pe::IMAGE_DIRECTORY_ENTRY_RESOURCE)
+        .and_then(|(rva, _)| read_version_info(&image, rva));
+    // The security directory's address is a file offset, not an RVA.
+    let has_signature = directory(pe::IMAGE_DIRECTORY_ENTRY_SECURITY).is_some_and(|(pos, size)| {
+        size != 0 && u64::from(pos) + u64::from(size) <= bytes.len() as u64
+    });
+
+    Ok(PeSummary {
+        format,
+        machine: machine_name(fh.machine.get(LE).0),
+        subsystem: subsystem_name(oh.subsystem().0),
+        timestamp: fh.time_date_stamp.get(LE),
+        entry_point: oh.address_of_entry_point(),
+        image_base: oh.image_base(),
+        size_of_image: oh.size_of_image(),
+        checksum: oh.check_sum(),
+        linker_version: format!(
+            "{}.{}",
+            oh.major_linker_version(),
+            oh.minor_linker_version()
+        ),
+        characteristics: file_characteristics(fh.characteristics.get(LE).0),
+        dll_characteristics: dll_characteristics(oh.dll_characteristics().0),
+        pdb,
+        version,
+        has_signature,
+        imports_truncated,
+        sections: read_sections(&image),
+        imports,
+        exports,
+    })
 }
 
 fn push_import(imports: &mut Vec<ImportInfo>, truncated: &mut bool, item: ImportInfo) -> bool {
@@ -147,516 +226,301 @@ fn push_import(imports: &mut Vec<ImportInfo>, truncated: &mut bool, item: Import
     true
 }
 
-fn decode_thunk64(
-    pe: pelite::pe64::PeFile<'_>,
+fn read_thunks<Pe: ImageNtHeaders>(
+    image: &Image<'_>,
+    table_rva: u32,
     dll: &str,
-    thunk: u64,
     delay_load: bool,
-) -> ImportInfo {
-    if (thunk & (1u64 << 63)) != 0 {
-        ImportInfo {
-            dll: dll.to_string(),
-            name: None,
-            ordinal: Some((thunk & 0xFFFF) as u16),
-            delay_load,
-        }
-    } else {
-        let name = u32::try_from(thunk)
-            .ok()
-            .and_then(|rva| rva.checked_add(2))
-            .and_then(|name_rva| pe.derva_c_str(name_rva).ok())
-            .and_then(|s| s.to_str().ok())
-            .map(|s| s.to_string());
-        ImportInfo {
-            dll: dll.to_string(),
-            name,
-            ordinal: None,
-            delay_load,
-        }
-    }
-}
-
-fn decode_thunk32(
-    pe: pelite::pe32::PeFile<'_>,
-    dll: &str,
-    thunk: u32,
-    delay_load: bool,
-) -> ImportInfo {
-    if (thunk & (1u32 << 31)) != 0 {
-        ImportInfo {
-            dll: dll.to_string(),
-            name: None,
-            ordinal: Some((thunk & 0xFFFF) as u16),
-            delay_load,
-        }
-    } else {
-        let name = thunk
-            .checked_add(2)
-            .and_then(|name_rva| pe.derva_c_str(name_rva).ok())
-            .and_then(|s| s.to_str().ok())
-            .map(|s| s.to_string());
-        ImportInfo {
-            dll: dll.to_string(),
-            name,
-            ordinal: None,
-            delay_load,
-        }
-    }
-}
-
-fn extract_delay_imports64(
-    pe: pelite::pe64::PeFile<'_>,
     imports: &mut Vec<ImportInfo>,
     truncated: &mut bool,
 ) {
-    let Some(dir) = pe
-        .data_directory()
-        .get(pelite::image::IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT)
-    else {
-        return;
-    };
-    if dir.VirtualAddress == 0 || dir.Size < 32 {
-        return;
-    }
-    let mut off = dir.VirtualAddress;
-    while !*truncated {
-        let Ok(raw) = pe.derva_slice::<u32>(off, 8) else {
-            break;
-        };
-        let gr_attrs = raw[0];
-        let rva_dll = raw[1];
-        let rva_int = raw[4];
-        if rva_dll == 0 {
+    for thunk in image.records::<Pe::ImageThunkData>(table_rva) {
+        if thunk.raw() == 0 {
             break;
         }
-        // Only RVA-based delay descriptors (grAttrs bit 0 = 1) are valid in PE32+.
-        if (gr_attrs & 1) != 0 && rva_int != 0 {
-            let dll = pe
-                .derva_c_str(rva_dll)
-                .ok()
-                .and_then(|s| s.to_str().ok())
-                .unwrap_or("")
-                .to_string();
-            let mut thunk_rva = rva_int;
-            while !*truncated {
-                let Ok(val) = pe.derva::<u64>(thunk_rva) else {
-                    break;
-                };
-                if *val == 0 {
-                    break;
-                }
-                if !push_import(imports, truncated, decode_thunk64(pe, &dll, *val, true)) {
-                    break;
-                }
-                let Some(next) = thunk_rva.checked_add(8) else {
-                    break;
-                };
-                thunk_rva = next;
-            }
-        }
-        let Some(next_off) = off.checked_add(32) else {
-            break;
+        let (name, ordinal) = if thunk.is_ordinal() {
+            (None, Some(thunk.ordinal()))
+        } else {
+            // The name follows a two-byte hint.
+            let name = thunk
+                .address()
+                .checked_add(2)
+                .and_then(|rva| image.c_str(rva));
+            (name, None)
         };
-        off = next_off;
+        let item = ImportInfo {
+            dll: dll.to_string(),
+            name,
+            ordinal,
+            delay_load,
+        };
+        if !push_import(imports, truncated, item) {
+            break;
+        }
     }
 }
 
-fn extract_delay_imports32(
-    pe: pelite::pe32::PeFile<'_>,
+fn read_imports<Pe: ImageNtHeaders>(
+    image: &Image<'_>,
+    rva: u32,
     imports: &mut Vec<ImportInfo>,
     truncated: &mut bool,
 ) {
-    let Some(dir) = pe
-        .data_directory()
-        .get(pelite::image::IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT)
-    else {
-        return;
+    for desc in image.records::<pe::ImageImportDescriptor>(rva) {
+        // The loader ends the list at the first descriptor with no name or no IAT, and ignores
+        // the directory's size.
+        let first_thunk = desc.first_thunk.get(LE);
+        if desc.name.get(LE) == 0 || first_thunk == 0 || *truncated {
+            break;
+        }
+        let dll = image.c_str(desc.name.get(LE)).unwrap_or_default();
+        // Some linkers leave OriginalFirstThunk zero; the unbound IAT then holds the same entries.
+        let lookup = desc.original_first_thunk.get(LE);
+        let table = if image.at(lookup).is_some() {
+            lookup
+        } else {
+            first_thunk
+        };
+        read_thunks::<Pe>(image, table, &dll, false, imports, truncated);
+    }
+}
+
+fn read_delay_imports<Pe: ImageNtHeaders>(
+    image: &Image<'_>,
+    rva: u32,
+    imports: &mut Vec<ImportInfo>,
+    truncated: &mut bool,
+) {
+    for desc in image.records::<pe::ImageDelayloadDescriptor>(rva) {
+        let dll_rva = desc.dll_name_rva.get(LE);
+        if dll_rva == 0 || *truncated {
+            break;
+        }
+        // Without attribute bit 0 the fields are absolute addresses (the pre-VC7 layout), which
+        // this does not decode.
+        let names = desc.import_name_table_rva.get(LE);
+        if desc.attributes.get(LE) & 1 == 0 || names == 0 {
+            continue;
+        }
+        let dll = image.c_str(dll_rva).unwrap_or_default();
+        read_thunks::<Pe>(image, names, &dll, true, imports, truncated);
+    }
+}
+
+fn read_exports(image: &Image<'_>, dir_rva: u32, dir_size: u32) -> Vec<ExportInfo> {
+    let Some(dir) = image.read::<pe::ImageExportDirectory>(dir_rva) else {
+        return Vec::new();
     };
-    if dir.VirtualAddress == 0 || dir.Size < 32 {
-        return;
-    }
-    let mut off = dir.VirtualAddress;
-    while !*truncated {
-        let Ok(raw) = pe.derva_slice::<u32>(off, 8) else {
-            break;
-        };
-        let gr_attrs = raw[0];
-        let rva_dll = raw[1];
-        let rva_int = raw[4];
-        if rva_dll == 0 {
-            break;
-        }
-        if (gr_attrs & 1) != 0 && rva_int != 0 {
-            let dll = pe
-                .derva_c_str(rva_dll)
-                .ok()
-                .and_then(|s| s.to_str().ok())
-                .unwrap_or("")
-                .to_string();
-            let mut thunk_rva = rva_int;
-            while !*truncated {
-                let Ok(val) = pe.derva::<u32>(thunk_rva) else {
-                    break;
-                };
-                if *val == 0 {
-                    break;
-                }
-                if !push_import(imports, truncated, decode_thunk32(pe, &dll, *val, true)) {
-                    break;
-                }
-                let Some(next) = thunk_rva.checked_add(4) else {
-                    break;
-                };
-                thunk_rva = next;
-            }
-        }
-        let Some(next_off) = off.checked_add(32) else {
-            break;
-        };
-        off = next_off;
-    }
-}
+    let functions: &[U32<LE>] = image.slice(
+        dir.address_of_functions.get(LE),
+        dir.number_of_functions.get(LE) as usize,
+    );
+    let name_count = dir.number_of_names.get(LE) as usize;
+    let names: &[U32<LE>] = image.slice(dir.address_of_names.get(LE), name_count);
+    let name_indices: &[U16<LE>] = image.slice(dir.address_of_name_ordinals.get(LE), name_count);
 
-fn extract_pe64(pe: pelite::pe64::PeFile<'_>, bytes: &[u8]) -> PeSummary {
-    let fh = pe.file_header();
-    let oh = pe.optional_header();
-
-    let sections = extract_sections(pe.section_headers().iter(), bytes);
-
-    let mut imports = Vec::new();
-    let mut imports_truncated = false;
-    if let Ok(imp) = pe.imports() {
-        for desc in imp {
-            if imports_truncated {
-                break;
-            }
-            let dll = desc
-                .dll_name()
-                .map(|s| s.to_str().unwrap_or(""))
-                .unwrap_or("")
-                .to_string();
-            if let Ok(int_iter) = desc.int() {
-                for entry in int_iter.flatten() {
-                    if !push_import(
-                        &mut imports,
-                        &mut imports_truncated,
-                        import_entry(&dll, entry, false),
-                    ) {
-                        break;
-                    }
-                }
-            } else if let Ok(iat_iter) = desc.iat() {
-                for &thunk in iat_iter {
-                    if thunk == 0 {
-                        break;
-                    }
-                    if !push_import(
-                        &mut imports,
-                        &mut imports_truncated,
-                        decode_thunk64(pe, &dll, thunk, false),
-                    ) {
-                        break;
-                    }
-                }
-            }
+    let mut names_by_index: Vec<Option<String>> = vec![None; functions.len()];
+    for (name_rva, index) in names.iter().zip(name_indices) {
+        if let Some(slot) = names_by_index.get_mut(usize::from(index.get(LE)))
+            && slot.is_none()
+        {
+            *slot = image.c_str(name_rva.get(LE));
         }
     }
-    extract_delay_imports64(pe, &mut imports, &mut imports_truncated);
 
-    let mut exports = Vec::new();
-    if let Ok(exp) = pe.exports()
-        && let Ok(by) = exp.by()
-    {
-        let base = by.ordinal_base() as u32;
-        let funcs = by.functions();
-        let mut names_by_idx: Vec<Option<String>> = vec![None; funcs.len()];
-        for (&name_rva, &fn_idx) in by.names().iter().zip(by.name_indices().iter()) {
-            let idx = fn_idx as usize;
-            if idx < names_by_idx.len() && names_by_idx[idx].is_none() {
-                names_by_idx[idx] = pe
-                    .derva_c_str(name_rva)
-                    .ok()
-                    .and_then(|s| s.to_str().ok())
-                    .map(|s| s.to_string());
+    let base = dir.base.get(LE);
+    let dir_end = dir_rva.saturating_add(dir_size);
+    functions
+        .iter()
+        .zip(names_by_index)
+        .enumerate()
+        .filter_map(|(index, (function, name))| {
+            let function = function.get(LE);
+            if function == 0 {
+                return None;
             }
-        }
-        let exp_dir = pe
-            .data_directory()
-            .get(pelite::image::IMAGE_DIRECTORY_ENTRY_EXPORT);
-        let (exp_start, exp_end) = exp_dir
-            .map(|d| (d.VirtualAddress, d.VirtualAddress.saturating_add(d.Size)))
-            .unwrap_or((0, 0));
-
-        for (i, &fn_rva) in funcs.iter().enumerate() {
-            if fn_rva == 0 {
-                continue;
-            }
-            let ord = base.saturating_add(i as u32);
-            let (rva, forwarder) = if fn_rva >= exp_start && fn_rva < exp_end {
-                let fwd = pe
-                    .derva_c_str(fn_rva)
-                    .ok()
-                    .and_then(|s| s.to_str().ok())
-                    .map(|s| s.to_string());
-                (None, fwd)
+            // An address inside the export directory is a forwarder string, not code.
+            let (rva, forwarder) = if (dir_rva..dir_end).contains(&function) {
+                (None, image.c_str(function))
             } else {
-                (Some(fn_rva), None)
+                (Some(function), None)
             };
-            exports.push(ExportInfo {
-                ordinal: ord,
-                name: names_by_idx[i].take(),
+            Some(ExportInfo {
+                ordinal: base.saturating_add(index as u32),
+                name,
                 rva,
                 forwarder,
-            });
-        }
-    }
-
-    let pdb = pe.debug().ok().and_then(|dbg| {
-        dbg.iter().find_map(|entry| {
-            let cv = entry.entry().ok()?.as_code_view()?;
-            let path = cv.pdb_file_name().to_str().ok()?.to_string();
-            let (guid, age, sym_id) = format_codeview_id(cv);
-            Some(PdbInfo {
-                path,
-                guid,
-                age,
-                sym_id,
             })
         })
-    });
-
-    let version = pe
-        .resources()
-        .ok()
-        .and_then(|r| r.version_info().ok())
-        .and_then(|vi| extract_version_info(&vi));
-
-    let has_signature = pe.security().is_ok();
-
-    PeSummary {
-        format: "PE32+",
-        machine: machine_name(fh.Machine),
-        subsystem: subsystem_name(oh.Subsystem),
-        timestamp: fh.TimeDateStamp,
-        entry_point: oh.AddressOfEntryPoint,
-        image_base: oh.ImageBase,
-        size_of_image: oh.SizeOfImage,
-        checksum: oh.CheckSum,
-        linker_version: format!("{}.{}", oh.LinkerVersion.Major, oh.LinkerVersion.Minor),
-        characteristics: file_characteristics(fh.Characteristics),
-        dll_characteristics: dll_characteristics(oh.DllCharacteristics),
-        pdb,
-        version,
-        has_signature,
-        imports_truncated,
-        sections,
-        imports,
-        exports,
-    }
+        .collect()
 }
 
-fn extract_pe32(pe: pelite::pe32::PeFile<'_>, bytes: &[u8]) -> PeSummary {
-    let fh = pe.file_header();
-    let oh = pe.optional_header();
-
-    let sections = extract_sections(pe.section_headers().iter(), bytes);
-
-    let mut imports = Vec::new();
-    let mut imports_truncated = false;
-    if let Ok(imp) = pe.imports() {
-        for desc in imp {
-            if imports_truncated {
-                break;
-            }
-            let dll = desc
-                .dll_name()
-                .map(|s| s.to_str().unwrap_or(""))
-                .unwrap_or("")
-                .to_string();
-            if let Ok(int_iter) = desc.int() {
-                for entry in int_iter.flatten() {
-                    if !push_import(
-                        &mut imports,
-                        &mut imports_truncated,
-                        import_entry(&dll, entry, false),
-                    ) {
-                        break;
-                    }
-                }
-            } else if let Ok(iat_iter) = desc.iat() {
-                for &thunk in iat_iter {
-                    if thunk == 0 {
-                        break;
-                    }
-                    if !push_import(
-                        &mut imports,
-                        &mut imports_truncated,
-                        decode_thunk32(pe, &dll, thunk, false),
-                    ) {
-                        break;
-                    }
-                }
-            }
-        }
-    }
-    extract_delay_imports32(pe, &mut imports, &mut imports_truncated);
-
-    let mut exports = Vec::new();
-    if let Ok(exp) = pe.exports()
-        && let Ok(by) = exp.by()
-    {
-        let base = by.ordinal_base() as u32;
-        let funcs = by.functions();
-        let mut names_by_idx: Vec<Option<String>> = vec![None; funcs.len()];
-        for (&name_rva, &fn_idx) in by.names().iter().zip(by.name_indices().iter()) {
-            let idx = fn_idx as usize;
-            if idx < names_by_idx.len() && names_by_idx[idx].is_none() {
-                names_by_idx[idx] = pe
-                    .derva_c_str(name_rva)
-                    .ok()
-                    .and_then(|s| s.to_str().ok())
-                    .map(|s| s.to_string());
-            }
-        }
-        let exp_dir = pe
-            .data_directory()
-            .get(pelite::image::IMAGE_DIRECTORY_ENTRY_EXPORT);
-        let (exp_start, exp_end) = exp_dir
-            .map(|d| (d.VirtualAddress, d.VirtualAddress.saturating_add(d.Size)))
-            .unwrap_or((0, 0));
-
-        for (i, &fn_rva) in funcs.iter().enumerate() {
-            if fn_rva == 0 {
-                continue;
-            }
-            let ord = base.saturating_add(i as u32);
-            let (rva, forwarder) = if fn_rva >= exp_start && fn_rva < exp_end {
-                let fwd = pe
-                    .derva_c_str(fn_rva)
-                    .ok()
-                    .and_then(|s| s.to_str().ok())
-                    .map(|s| s.to_string());
-                (None, fwd)
+fn read_pdb(image: &Image<'_>, dir_rva: u32, dir_size: u32) -> Option<PdbInfo> {
+    let count = dir_size as usize / std::mem::size_of::<pe::ImageDebugDirectory>();
+    image
+        .slice::<pe::ImageDebugDirectory>(dir_rva, count)
+        .iter()
+        .filter(|entry| entry.typ.get(LE) == pe::IMAGE_DEBUG_TYPE_CODEVIEW)
+        .find_map(|entry| {
+            // Debug data need not be mapped, so its file offset is authoritative when present.
+            let offset = entry.pointer_to_raw_data.get(LE) as usize;
+            let data = if offset != 0 {
+                image.data.get(offset..)?
             } else {
-                (Some(fn_rva), None)
+                image.at(entry.address_of_raw_data.get(LE))?
             };
-            exports.push(ExportInfo {
-                ordinal: ord,
-                name: names_by_idx[i].take(),
-                rva,
-                forwarder,
-            });
-        }
-    }
-
-    let pdb = pe.debug().ok().and_then(|dbg| {
-        dbg.iter().find_map(|entry| {
-            let cv = entry.entry().ok()?.as_code_view()?;
-            let path = cv.pdb_file_name().to_str().ok()?.to_string();
-            let (guid, age, sym_id) = format_codeview_id(cv);
-            Some(PdbInfo {
-                path,
-                guid,
-                age,
-                sym_id,
-            })
+            let len = (entry.size_of_data.get(LE) as usize).min(data.len());
+            parse_codeview(&data[..len])
         })
-    });
-
-    let version = pe
-        .resources()
-        .ok()
-        .and_then(|r| r.version_info().ok())
-        .and_then(|vi| extract_version_info(&vi));
-
-    let has_signature = pe.security().is_ok();
-
-    PeSummary {
-        format: "PE32",
-        machine: machine_name(fh.Machine),
-        subsystem: subsystem_name(oh.Subsystem),
-        timestamp: fh.TimeDateStamp,
-        entry_point: oh.AddressOfEntryPoint,
-        image_base: oh.ImageBase as u64,
-        size_of_image: oh.SizeOfImage,
-        checksum: oh.CheckSum,
-        linker_version: format!("{}.{}", oh.LinkerVersion.Major, oh.LinkerVersion.Minor),
-        characteristics: file_characteristics(fh.Characteristics),
-        dll_characteristics: dll_characteristics(oh.DllCharacteristics),
-        pdb,
-        version,
-        has_signature,
-        imports_truncated,
-        sections,
-        imports,
-        exports,
-    }
 }
 
-fn import_entry(dll: &str, entry: Import<'_>, delay_load: bool) -> ImportInfo {
-    match entry {
-        Import::ByName { name, .. } => ImportInfo {
-            dll: dll.to_string(),
-            name: Some(name.to_str().unwrap_or("").to_string()),
-            ordinal: None,
-            delay_load,
-        },
-        Import::ByOrdinal { ord } => ImportInfo {
-            dll: dll.to_string(),
-            name: None,
-            ordinal: Some(ord),
-            delay_load,
-        },
-    }
-}
-
-fn format_codeview_id(cv: pelite::pe64::debug::CodeView<'_>) -> (String, u32, String) {
-    match cv {
-        pelite::pe64::debug::CodeView::Cv70 { image, .. } => {
-            let g = &image.Signature;
-            let guid = format!(
-                "{:08X}-{:04X}-{:04X}-{:02X}{:02X}-{:02X}{:02X}{:02X}{:02X}{:02X}{:02X}",
-                g.Data1,
-                g.Data2,
-                g.Data3,
-                g.Data4[0],
-                g.Data4[1],
-                g.Data4[2],
-                g.Data4[3],
-                g.Data4[4],
-                g.Data4[5],
-                g.Data4[6],
-                g.Data4[7],
-            );
-            let sym_id = format!(
-                "{:08X}{:04X}{:04X}{:02X}{:02X}{:02X}{:02X}{:02X}{:02X}{:02X}{:02X}{:X}",
-                g.Data1,
-                g.Data2,
-                g.Data3,
-                g.Data4[0],
-                g.Data4[1],
-                g.Data4[2],
-                g.Data4[3],
-                g.Data4[4],
-                g.Data4[5],
-                g.Data4[6],
-                g.Data4[7],
-                image.Age,
-            );
-            (guid, image.Age, sym_id)
+fn parse_codeview(data: &[u8]) -> Option<PdbInfo> {
+    let u32_at = |offset: usize| {
+        let bytes = data.get(offset..offset.checked_add(4)?)?;
+        Some(u32::from_le_bytes(bytes.try_into().ok()?))
+    };
+    let path_at = |offset: usize| {
+        let bytes = data.get(offset..)?;
+        let len = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
+        Some(String::from_utf8_lossy(&bytes[..len]).into_owned())
+    };
+    match data.get(..4)? {
+        b"RSDS" => {
+            let g = data.get(4..20)?;
+            let d1 = u32::from_le_bytes([g[0], g[1], g[2], g[3]]);
+            let d2 = u16::from_le_bytes([g[4], g[5]]);
+            let d3 = u16::from_le_bytes([g[6], g[7]]);
+            let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02X}")).collect::<String>();
+            let age = u32_at(20)?;
+            Some(PdbInfo {
+                path: path_at(24)?,
+                guid: format!(
+                    "{d1:08X}-{d2:04X}-{d3:04X}-{}-{}",
+                    hex(&g[8..10]),
+                    hex(&g[10..16])
+                ),
+                age,
+                sym_id: format!("{d1:08X}{d2:04X}{d3:04X}{}{age:X}", hex(&g[8..16])),
+            })
         }
-        pelite::pe64::debug::CodeView::Cv20 { image, .. } => {
-            let guid = format!("{:08X}", image.TimeDateStamp);
-            let sym_id = format!("{:08X}{:X}", image.TimeDateStamp, image.Age);
-            (guid, image.Age, sym_id)
+        b"NB10" => {
+            let timestamp = u32_at(8)?;
+            let age = u32_at(12)?;
+            Some(PdbInfo {
+                path: path_at(16)?,
+                guid: format!("{timestamp:08X}"),
+                age,
+                sym_id: format!("{timestamp:08X}{age:X}"),
+            })
         }
+        _ => None,
     }
 }
 
-fn extract_version_info(
-    vi: &pelite::resources::version_info::VersionInfo<'_>,
-) -> Option<Vec<(String, String)>> {
-    let lang = *vi.translation().first()?;
+const RT_VERSION: u16 = 16;
+
+fn read_version_info(image: &Image<'_>, dir_rva: u32) -> Option<Vec<(String, String)>> {
+    let resources = ResourceDirectory::new(image.at(dir_rva)?);
+    let by_type = resources.root().ok()?;
+    let version = by_type
+        .entries
+        .iter()
+        .find(|entry| entry.name_or_id().id() == Some(RT_VERSION))?;
+    let by_name = version.data(resources).ok()?.table()?;
+    let by_language = by_name.entries.first()?.data(resources).ok()?.table()?;
+    let entry = by_language.entries.first()?.data(resources).ok()?.data()?;
+    let data = image.at(entry.offset_to_data.get(LE))?;
+    let len = (entry.size.get(LE) as usize).min(data.len());
+    parse_version_strings(&data[..len])
+}
+
+/// One node of a `VS_VERSIONINFO` tree: `wLength`, `wValueLength`, `wType`, a UTF-16 key, then
+/// the value and child nodes, each padded to a 32-bit boundary.
+struct VersionNode<'d> {
+    key: String,
+    /// Everything after the padded key: the value, then the children.
+    after_key: &'d [u8],
+    value: &'d [u8],
+    children: &'d [u8],
+}
+
+/// Splits the first node off `data`, returning it and the bytes that follow it.
+fn version_node(data: &[u8]) -> Option<(VersionNode<'_>, &[u8])> {
+    let word = |offset: usize| {
+        Some(u16::from_le_bytes([
+            *data.get(offset)?,
+            *data.get(offset + 1)?,
+        ]))
+    };
+    let len = usize::from(word(0)?);
+    let value_len = usize::from(word(2)?);
+    let is_text = word(4)? == 1;
+    let node = data.get(..len)?;
+
+    let mut pos = 6;
+    let mut key = Vec::new();
+    loop {
+        let unit = u16::from_le_bytes([*node.get(pos)?, *node.get(pos + 1)?]);
+        pos += 2;
+        if unit == 0 {
+            break;
+        }
+        key.push(unit);
+    }
+
+    let align = |offset: usize| (offset + 3) & !3;
+    let value_start = align(pos).min(len);
+    // wValueLength counts UTF-16 units for text and bytes for binary.
+    let value_bytes = if is_text { value_len * 2 } else { value_len };
+    let value_end = (value_start + value_bytes).min(len);
+    let children_start = align(value_end).min(len);
+    let rest = data.get(align(len)..).unwrap_or(&[]);
+    Some((
+        VersionNode {
+            key: String::from_utf16_lossy(&key),
+            after_key: &node[value_start..],
+            value: &node[value_start..value_end],
+            children: &node[children_start..],
+        },
+        rest,
+    ))
+}
+
+fn version_nodes(mut data: &[u8]) -> impl Iterator<Item = VersionNode<'_>> {
+    std::iter::from_fn(move || {
+        let (node, rest) = version_node(data)?;
+        data = rest;
+        Some(node)
+    })
+}
+
+fn parse_version_strings(data: &[u8]) -> Option<Vec<(String, String)>> {
+    let (root, _) = version_node(data)?;
+    let mut tables = Vec::new();
+    let mut translation = None;
+    for block in version_nodes(root.children) {
+        match block.key.as_str() {
+            "StringFileInfo" => tables.extend(version_nodes(block.children)),
+            "VarFileInfo" => {
+                translation = version_nodes(block.children)
+                    .find(|var| var.key == "Translation")
+                    .and_then(|var| {
+                        let v = var.value.get(..4)?;
+                        let language = u16::from_le_bytes([v[0], v[1]]);
+                        let code_page = u16::from_le_bytes([v[2], v[3]]);
+                        Some(format!("{language:04X}{code_page:04X}"))
+                    });
+            }
+            _ => {}
+        }
+    }
+    // A string table is keyed by language and code page. Use the one the file declares first,
+    // or the first table when the declaration is missing or names no table.
+    let table = translation
+        .and_then(|want| tables.iter().find(|t| t.key.eq_ignore_ascii_case(&want)))
+        .or(tables.first())?;
+    let strings: Vec<VersionNode<'_>> = version_nodes(table.children).collect();
+
     let keys = [
         "CompanyName",
         "FileDescription",
@@ -669,46 +533,60 @@ fn extract_version_info(
     ];
     let mut pairs = Vec::new();
     for key in keys {
-        if let Some(val) = vi.value(lang, key) {
-            let trimmed = val.trim();
-            if !trimmed.is_empty() {
-                pairs.push((key.to_string(), trimmed.to_string()));
-            }
+        let Some(node) = strings.iter().find(|s| s.key == key) else {
+            continue;
+        };
+        // Read to the terminator instead of trusting wValueLength, which real files get wrong.
+        let units: Vec<u16> = node
+            .after_key
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|pair| u16::from_le_bytes(*pair))
+            .take_while(|&unit| unit != 0)
+            .collect();
+        let text = String::from_utf16_lossy(&units);
+        let trimmed = text.trim();
+        if !trimmed.is_empty() {
+            pairs.push((key.to_string(), trimmed.to_string()));
         }
     }
     if pairs.is_empty() { None } else { Some(pairs) }
 }
 
-fn extract_sections<'a>(
-    iter: impl Iterator<Item = &'a pelite::pe64::headers::SectionHeader>,
-    bytes: &[u8],
-) -> Vec<SectionInfo> {
-    iter.map(|s| {
-        let name = s.name().unwrap_or("").to_string();
-        let start = s.PointerToRawData as usize;
-        let len = s.SizeOfRawData as usize;
-        let data = bytes
-            .get(start..start.saturating_add(len).min(bytes.len()))
-            .unwrap_or(&[]);
-        let entropy = (shannon_entropy(data) * 100.0).round() / 100.0;
-        let c = s.Characteristics;
-        let r = if c & 0x4000_0000 != 0 { 'r' } else { '-' };
-        let w = if c & 0x8000_0000 != 0 { 'w' } else { '-' };
-        let x = if c & 0x2000_0000 != 0 { 'x' } else { '-' };
-        let permissions = format!("{r}{w}{x}");
+fn read_sections(image: &Image<'_>) -> Vec<SectionInfo> {
+    image
+        .sections
+        .iter()
+        .map(|s| {
+            let name_len = s.name.iter().position(|&b| b == 0).unwrap_or(s.name.len());
+            let name = String::from_utf8_lossy(&s.name[..name_len]).into_owned();
+            let raw_offset = s.pointer_to_raw_data.get(LE);
+            let raw_size = s.size_of_raw_data.get(LE);
+            let start = raw_offset as usize;
+            let end = start
+                .saturating_add(raw_size as usize)
+                .min(image.data.len());
+            let data = image.data.get(start..end).unwrap_or(&[]);
+            let entropy = (shannon_entropy(data) * 100.0).round() / 100.0;
+            let c = s.characteristics.get(LE).0;
+            let r = if c & 0x4000_0000 != 0 { 'r' } else { '-' };
+            let w = if c & 0x8000_0000 != 0 { 'w' } else { '-' };
+            let x = if c & 0x2000_0000 != 0 { 'x' } else { '-' };
+            let permissions = format!("{r}{w}{x}");
 
-        SectionInfo {
-            name,
-            va: s.VirtualAddress,
-            virtual_size: s.VirtualSize,
-            raw_offset: s.PointerToRawData,
-            raw_size: s.SizeOfRawData,
-            entropy,
-            permissions,
-            characteristics: section_characteristics(c),
-        }
-    })
-    .collect()
+            SectionInfo {
+                name,
+                va: s.virtual_address.get(LE),
+                virtual_size: s.virtual_size.get(LE),
+                raw_offset,
+                raw_size,
+                entropy,
+                permissions,
+                characteristics: section_characteristics(c),
+            }
+        })
+        .collect()
 }
 
 fn shannon_entropy(data: &[u8]) -> f64 {
@@ -984,67 +862,90 @@ impl PeSummary {
 
 #[cfg(test)]
 mod tests {
-    use super::{Pe32Trait, Pe64Trait, parse_pe};
+    use super::*;
 
     fn load_version_dll() -> Vec<u8> {
         std::fs::read(r"C:\Windows\System32\version.dll").expect("read version.dll")
     }
 
-    #[test]
-    fn rejects_unaligned_section_raw_offset() {
-        let mut bytes = load_version_dll();
-        let e_lfanew = u32::from_le_bytes(bytes[60..64].try_into().unwrap()) as usize;
+    fn le32(bytes: &[u8], offset: usize) -> u32 {
+        u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap())
+    }
+
+    fn put32(bytes: &mut [u8], offset: usize, value: u32) {
+        bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+    }
+
+    /// File offsets of the first section header and of data directory `index`.
+    fn header_offsets(bytes: &[u8], index: usize) -> (usize, usize) {
+        let e_lfanew = le32(bytes, 60) as usize;
+        let opt_start = e_lfanew + 24;
         let opt_size =
             u16::from_le_bytes(bytes[e_lfanew + 20..e_lfanew + 22].try_into().unwrap()) as usize;
-        let first_sec = e_lfanew + 24 + opt_size;
-        // PointerToRawData is at offset 20 in IMAGE_SECTION_HEADER.
-        let raw_ptr_off = first_sec + 20;
-        let orig = u32::from_le_bytes(bytes[raw_ptr_off..raw_ptr_off + 4].try_into().unwrap());
-        bytes[raw_ptr_off..raw_ptr_off + 4].copy_from_slice(&(orig | 1).to_le_bytes());
+        let magic = u16::from_le_bytes(bytes[opt_start..opt_start + 2].try_into().unwrap());
+        let directories = opt_start + if magic == 0x20b { 112 } else { 96 };
+        (opt_start + opt_size, directories + index * 8)
+    }
 
-        let err = parse_pe(&bytes)
-            .err()
-            .expect("should reject unaligned section");
-        assert!(err.contains("unaligned section"), "unexpected error: {err}");
+    fn section_count(bytes: &[u8]) -> usize {
+        let e_lfanew = le32(bytes, 60) as usize;
+        u16::from_le_bytes(bytes[e_lfanew + 6..e_lfanew + 8].try_into().unwrap()) as usize
     }
 
     #[test]
-    fn rejects_unaligned_resource_directory_rva() {
-        let mut bytes = load_version_dll();
-        let e_lfanew = u32::from_le_bytes(bytes[60..64].try_into().unwrap()) as usize;
-        let opt_start = e_lfanew + 24;
-        let magic = u16::from_le_bytes(bytes[opt_start..opt_start + 2].try_into().unwrap());
-        let dd_start = opt_start + if magic == 0x20b { 112 } else { 96 };
-        // Resource directory is index 2 (each entry is 8 bytes).
-        let rsrc_rva_off = dd_start + 2 * 8;
-        let orig = u32::from_le_bytes(bytes[rsrc_rva_off..rsrc_rva_off + 4].try_into().unwrap());
-        bytes[rsrc_rva_off..rsrc_rva_off + 4].copy_from_slice(&(orig | 1).to_le_bytes());
-
-        let err = parse_pe(&bytes)
-            .err()
-            .expect("should reject unaligned resource dir");
+    fn reads_headers_version_and_pdb() {
+        let summary = parse_pe(&load_version_dll()).expect("parse version.dll");
+        assert!(!summary.sections.is_empty());
         assert!(
-            err.contains("unaligned data directory"),
-            "unexpected error: {err}"
+            summary
+                .exports
+                .iter()
+                .any(|e| e.name.as_deref() == Some("GetFileVersionInfoW"))
         );
+        let version = summary.version.expect("version.dll has version info");
+        assert!(
+            version
+                .iter()
+                .any(|(k, v)| k == "CompanyName" && v == "Microsoft Corporation"),
+            "unexpected version info: {version:?}"
+        );
+        let pdb = summary.pdb.expect("version.dll has a CodeView record");
+        assert!(pdb.path.ends_with("version.pdb"), "{}", pdb.path);
+        assert_eq!(pdb.sym_id.len(), 32 + format!("{:X}", pdb.age).len());
     }
 
     #[test]
-    fn rejects_overflowing_data_directory() {
+    fn parses_unaligned_section_raw_offset() {
         let mut bytes = load_version_dll();
-        let e_lfanew = u32::from_le_bytes(bytes[60..64].try_into().unwrap()) as usize;
-        let opt_start = e_lfanew + 24;
-        let magic = u16::from_le_bytes(bytes[opt_start..opt_start + 2].try_into().unwrap());
-        let dd_start = opt_start + if magic == 0x20b { 112 } else { 96 };
-        // Security directory is index 4.
-        let sec_dir_off = dd_start + 4 * 8;
-        bytes[sec_dir_off..sec_dir_off + 4].copy_from_slice(&0xFFFF_FF00u32.to_le_bytes());
-        bytes[sec_dir_off + 4..sec_dir_off + 8].copy_from_slice(&0x200u32.to_le_bytes());
+        let (first_section, _) = header_offsets(&bytes, 0);
+        // PointerToRawData is at offset 20 in IMAGE_SECTION_HEADER.
+        let raw_ptr = first_section + 20;
+        let orig = le32(&bytes, raw_ptr);
+        put32(&mut bytes, raw_ptr, orig | 1);
 
-        let err = parse_pe(&bytes)
-            .err()
-            .expect("should reject overflowing data directory");
-        assert!(err.contains("overflows u32"), "unexpected error: {err}");
+        let summary = parse_pe(&bytes).expect("unaligned raw offset must parse");
+        assert_eq!(summary.sections[0].raw_offset, orig | 1);
+    }
+
+    #[test]
+    fn parses_unaligned_resource_directory_rva() {
+        let mut bytes = load_version_dll();
+        let (_, resource_dir) = header_offsets(&bytes, 2);
+        let orig = le32(&bytes, resource_dir);
+        put32(&mut bytes, resource_dir, orig | 1);
+
+        parse_pe(&bytes).expect("unaligned resource directory must parse");
+    }
+
+    #[test]
+    fn ignores_security_directory_past_end_of_file() {
+        let mut bytes = load_version_dll();
+        let (_, security_dir) = header_offsets(&bytes, 4);
+        put32(&mut bytes, security_dir, 0xFFFF_FF00);
+        put32(&mut bytes, security_dir + 4, 0x200);
+
+        let summary = parse_pe(&bytes).expect("overflowing security directory must parse");
+        assert!(!summary.has_signature);
     }
 
     #[test]
@@ -1063,23 +964,72 @@ mod tests {
         let baseline = parse_pe(&bytes).expect("parse baseline version.dll");
         assert!(!baseline.imports.is_empty());
 
-        // Zero OriginalFirstThunk in the first IMAGE_IMPORT_DESCRIPTOR.
-        let file = pelite::PeFile::from_bytes(&bytes).unwrap();
-        let import_rva = match file {
-            pelite::Wrap::T64(pe) => {
-                pe.data_directory()[pelite::image::IMAGE_DIRECTORY_ENTRY_IMPORT].VirtualAddress
-            }
-            pelite::Wrap::T32(pe) => {
-                pe.data_directory()[pelite::image::IMAGE_DIRECTORY_ENTRY_IMPORT].VirtualAddress
-            }
-        };
-        let import_off = match file {
-            pelite::Wrap::T64(pe) => pe.rva_to_file_offset(import_rva).unwrap(),
-            pelite::Wrap::T32(pe) => pe.rva_to_file_offset(import_rva).unwrap(),
-        };
-        bytes[import_off..import_off + 4].copy_from_slice(&0u32.to_le_bytes());
+        let file = object::read::pe::PeFile64::parse(&*bytes).expect("version.dll is PE32+");
+        let (import_offset, _) = file
+            .data_directory(pe::IMAGE_DIRECTORY_ENTRY_IMPORT)
+            .expect("import directory")
+            .file_range(&file.section_table())
+            .expect("import directory file range");
+        // OriginalFirstThunk is the first field of IMAGE_IMPORT_DESCRIPTOR.
+        put32(&mut bytes, import_offset as usize, 0);
 
         let patched = parse_pe(&bytes).expect("parse version.dll with zeroed OFT");
-        assert!(!patched.imports.is_empty());
+        assert_eq!(patched.imports.len(), baseline.imports.len());
+    }
+
+    #[test]
+    fn maps_sections_with_zero_virtual_size() {
+        let mut bytes = load_version_dll();
+        let baseline = parse_pe(&bytes).expect("parse baseline version.dll");
+        let (first_section, _) = header_offsets(&bytes, 0);
+        for index in 0..section_count(&bytes) {
+            // VirtualSize is at offset 8 in IMAGE_SECTION_HEADER.
+            put32(&mut bytes, first_section + index * 40 + 8, 0);
+        }
+
+        let patched = parse_pe(&bytes).expect("parse version.dll with zero VirtualSize");
+        assert_eq!(patched.imports.len(), baseline.imports.len());
+        assert_eq!(patched.exports.len(), baseline.exports.len());
+    }
+
+    #[test]
+    fn rejects_non_pe_input() {
+        assert!(parse_pe(b"not a pe").is_err());
+        assert!(parse_pe(&[]).is_err());
+        let mut bytes = load_version_dll();
+        bytes.truncate(0x80);
+        assert!(parse_pe(&bytes).is_err());
+    }
+
+    /// Corrupts header, directory and table bytes at random. The parser may return anything
+    /// except a panic, which would take the whole plugin process down.
+    #[test]
+    fn survives_random_corruption() {
+        let images = [
+            load_version_dll(),
+            std::fs::read(r"C:\Windows\SysWOW64\version.dll").expect("read 32-bit version.dll"),
+        ];
+        let mut state = 0x9E37_79B9_7F4A_7C15u64;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        for original in &images {
+            for round in 0..4000 {
+                let mut bytes = original.clone();
+                // Even rounds stay in the headers, where every field steers the parser.
+                let span = if round % 2 == 0 { 0x400 } else { bytes.len() };
+                for _ in 0..1 + next() % 6 {
+                    let offset = (next() as usize) % span.min(bytes.len());
+                    bytes[offset] = next() as u8;
+                }
+                if round % 97 == 0 {
+                    bytes.truncate((next() as usize) % bytes.len());
+                }
+                let _ = parse_pe(&bytes);
+            }
+        }
     }
 }
