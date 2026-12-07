@@ -315,6 +315,11 @@ impl SimplePluginCommand for RegGet {
                 "Value name (omit to return all values as a record; use '' or '(default)' for default value).",
             )
             .switch("meta", "Include registry type metadata ({name, kind, value}).", Some('m'))
+            .switch(
+                "literal",
+                "Treat '(default)' as a literal value name instead of the unnamed default value.",
+                None,
+            )
             .named(
                 "view",
                 SyntaxShape::String,
@@ -337,6 +342,7 @@ impl SimplePluginCommand for RegGet {
         let path_span = call.nth(0).map(|v| v.span()).unwrap_or(span);
         let name_arg: Option<String> = call.opt(1)?;
         let meta = call.has_flag("meta")?;
+        let literal = call.has_flag("literal")?;
         let view = parse_view_flag(call)?;
 
         let parsed = parse_path_arg(&raw_path, path_span)?;
@@ -350,7 +356,11 @@ impl SimplePluginCommand for RegGet {
 
         if let Some(raw_name) = name_arg {
             let name_span = call.nth(1).map(|v| v.span()).unwrap_or(span);
-            let lookup_name = normalize_value_name(&raw_name);
+            let lookup_name = if literal {
+                raw_name.as_str()
+            } else {
+                normalize_value_name(&raw_name)
+            };
             let entry = key.get_value(lookup_name).map_err(|code| {
                 win32_code_error(
                     code,
@@ -469,6 +479,11 @@ impl SimplePluginCommand for RegSet {
                 "WOW64 registry view ('32' or '64').",
                 None,
             )
+            .switch(
+                "literal",
+                "Treat '(default)' as a literal value name instead of the unnamed default value.",
+                None,
+            )
             .input_output_type(Type::Nothing, Type::Nothing)
             .category(Category::System)
     }
@@ -485,6 +500,7 @@ impl SimplePluginCommand for RegSet {
         let path_span = call.nth(0).map(|v| v.span()).unwrap_or(span);
         let raw_name: String = call.req(1)?;
         let val: Value = call.req(2)?;
+        let literal = call.has_flag("literal")?;
         let view = parse_view_flag(call)?;
 
         let explicit_kind = match call.get_flag_value("type") {
@@ -501,7 +517,11 @@ impl SimplePluginCommand for RegSet {
         };
 
         let parsed = parse_path_arg(&raw_path, path_span)?;
-        let lookup_name = normalize_value_name(&raw_name);
+        let lookup_name = if literal {
+            raw_name.as_str()
+        } else {
+            normalize_value_name(&raw_name)
+        };
 
         // When --type is omitted, preserve the existing value's registry type if compatible
         // (e.g. writing a string to an existing REG_EXPAND_SZ like Path keeps REG_EXPAND_SZ).
@@ -595,7 +615,7 @@ fn nu_value_to_reg_data(
                 }
                 Ok(RegValueData::MultiSz(items))
             }
-            Value::Nothing { .. } => Ok(RegValueData::None),
+            Value::Nothing { .. } => Ok(RegValueData::None(Vec::new())),
             other => Err(LabeledError::new(format!(
                 "cannot infer registry type for Nushell type '{}'",
                 other.get_type()
@@ -655,7 +675,13 @@ fn nu_value_to_reg_data(
             }
             Ok(RegValueData::MultiSz(items))
         }
-        Some(RegValueKind::None) => Ok(RegValueData::None),
+        Some(RegValueKind::None) => {
+            if let Ok(b) = val.as_binary() {
+                Ok(RegValueData::None(b.to_vec()))
+            } else {
+                Ok(RegValueData::None(Vec::new()))
+            }
+        }
         Some(other) => Err(LabeledError::new(format!(
             "unsupported registry type '{}'",
             other.as_str()
@@ -704,6 +730,11 @@ impl SimplePluginCommand for RegRm {
                 "Allow recursive deletion of a shallow key directly under a hive root.",
                 Some('f'),
             )
+            .switch(
+                "literal",
+                "Treat '(default)' as a literal value name instead of the unnamed default value.",
+                None,
+            )
             .named(
                 "view",
                 SyntaxShape::String,
@@ -728,6 +759,7 @@ impl SimplePluginCommand for RegRm {
         let delete_key_flag = call.has_flag("key")?;
         let recursive = call.has_flag("recursive")?;
         let force = call.has_flag("force")?;
+        let literal = call.has_flag("literal")?;
         let view = parse_view_flag(call)?;
 
         let parsed = parse_path_arg(&raw_path, path_span)?;
@@ -741,7 +773,11 @@ impl SimplePluginCommand for RegRm {
                     path_span,
                 )
             })?;
-            let lookup_name = normalize_value_name(&raw_name);
+            let lookup_name = if literal {
+                raw_name.as_str()
+            } else {
+                normalize_value_name(&raw_name)
+            };
             key.delete_value(lookup_name).map_err(|code| {
                 win32_code_error(
                     code,

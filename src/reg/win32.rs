@@ -225,8 +225,9 @@ pub enum RegValueData {
     Dword(u32),
     Qword(u64),
     Binary(Vec<u8>),
+    Link(String),
     MultiSz(Vec<String>),
-    None,
+    None(Vec<u8>),
     Raw(u32, Vec<u8>),
 }
 
@@ -260,8 +261,9 @@ impl RegValueData {
                 }
             }
             RegValueKind::MultiSz => Self::MultiSz(decode_multi_sz(bytes)),
-            RegValueKind::Binary | RegValueKind::Link => Self::Binary(bytes.to_vec()),
-            RegValueKind::None => Self::None,
+            RegValueKind::Binary => Self::Binary(bytes.to_vec()),
+            RegValueKind::Link => Self::Link(decode_utf16_le(bytes)),
+            RegValueKind::None => Self::None(bytes.to_vec()),
             RegValueKind::Other(raw) => Self::Raw(raw, bytes.to_vec()),
         }
     }
@@ -273,18 +275,19 @@ impl RegValueData {
             Self::Dword(_) => RegValueKind::Dword,
             Self::Qword(_) => RegValueKind::Qword,
             Self::Binary(_) => RegValueKind::Binary,
+            Self::Link(_) => RegValueKind::Link,
             Self::MultiSz(_) => RegValueKind::MultiSz,
-            Self::None => RegValueKind::None,
+            Self::None(_) => RegValueKind::None,
             Self::Raw(raw, _) => RegValueKind::Other(*raw),
         }
     }
 
     pub fn to_bytes(&self) -> Vec<u8> {
         match self {
-            Self::Sz(s) | Self::ExpandSz(s) => encode_wide_bytes(&to_wide(s)),
+            Self::Sz(s) | Self::ExpandSz(s) | Self::Link(s) => encode_wide_bytes(&to_wide(s)),
             Self::Dword(v) => v.to_le_bytes().to_vec(),
             Self::Qword(v) => v.to_le_bytes().to_vec(),
-            Self::Binary(b) | Self::Raw(_, b) => b.clone(),
+            Self::Binary(b) | Self::None(b) | Self::Raw(_, b) => b.clone(),
             Self::MultiSz(items) => {
                 let mut wide = Vec::new();
                 for item in items {
@@ -297,13 +300,12 @@ impl RegValueData {
                 wide.push(0);
                 encode_wide_bytes(&wide)
             }
-            Self::None => Vec::new(),
         }
     }
 
     pub fn to_nu_value(&self, span: Span) -> Value {
         match self {
-            Self::Sz(s) | Self::ExpandSz(s) => Value::string(s.clone(), span),
+            Self::Sz(s) | Self::ExpandSz(s) | Self::Link(s) => Value::string(s.clone(), span),
             Self::Dword(v) => Value::int(*v as i64, span),
             Self::Qword(v) => Value::int(*v as i64, span),
             Self::Binary(b) | Self::Raw(_, b) => Value::binary(b.clone(), span),
@@ -314,14 +316,20 @@ impl RegValueData {
                     .collect();
                 Value::list(vals, span)
             }
-            Self::None => Value::nothing(span),
+            Self::None(b) => {
+                if b.is_empty() {
+                    Value::nothing(span)
+                } else {
+                    Value::binary(b.clone(), span)
+                }
+            }
         }
     }
 
-    /// Return searchable text if this value is string-like (`REG_SZ`, `REG_EXPAND_SZ`, `REG_MULTI_SZ`).
+    /// Return searchable text if this value is string-like (`REG_SZ`, `REG_EXPAND_SZ`, `REG_LINK`, `REG_MULTI_SZ`).
     pub fn searchable_text(&self) -> Option<String> {
         match self {
-            Self::Sz(s) | Self::ExpandSz(s) => Some(s.clone()),
+            Self::Sz(s) | Self::ExpandSz(s) | Self::Link(s) => Some(s.clone()),
             Self::MultiSz(items) => Some(items.join("\n")),
             _ => None,
         }

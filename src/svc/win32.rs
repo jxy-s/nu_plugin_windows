@@ -564,15 +564,41 @@ pub fn get_service(name: &str) -> Result<ServiceDetail> {
     })
 }
 
+fn check_wait_transition(
+    current: SERVICE_STATUS_CURRENT_STATE,
+    target: SERVICE_STATUS_CURRENT_STATE,
+    saw_pending: bool,
+) -> std::result::Result<bool, String> {
+    if current == target {
+        return Ok(true);
+    }
+    if saw_pending {
+        if target == SERVICE_RUNNING && current == SERVICE_STOPPED {
+            return Err("service transitioned to 'stopped' while waiting for 'running'".into());
+        }
+        if target == SERVICE_STOPPED && current == SERVICE_RUNNING {
+            return Err("service returned to 'running' while waiting for 'stopped'".into());
+        }
+    }
+    Ok(false)
+}
+
 fn wait_for_state(
     svc: &ScHandle,
     target: SERVICE_STATUS_CURRENT_STATE,
     timeout: Duration,
 ) -> std::result::Result<SERVICE_STATUS_PROCESS, String> {
     let deadline = Instant::now() + timeout;
+    let mut saw_pending = false;
     loop {
         let st = query_status_process(svc).map_err(|e| e.to_string())?;
-        if st.dwCurrentState == target {
+        if matches!(
+            st.dwCurrentState,
+            SERVICE_START_PENDING | SERVICE_STOP_PENDING | SERVICE_CONTINUE_PENDING | SERVICE_PAUSE_PENDING
+        ) {
+            saw_pending = true;
+        }
+        if check_wait_transition(st.dwCurrentState, target, saw_pending)? {
             return Ok(st);
         }
         if Instant::now() >= deadline {
@@ -657,7 +683,12 @@ pub fn restart_service(
     .map_err(|e| e.to_string())?;
 
     let st = query_status_process(&svc).map_err(|e| e.to_string())?;
-    if st.dwCurrentState != SERVICE_STOPPED {
+    if st.dwCurrentState == SERVICE_STOP_PENDING {
+        wait_for_state(&svc, SERVICE_STOPPED, timeout)?;
+    } else if st.dwCurrentState != SERVICE_STOPPED {
+        if st.dwCurrentState == SERVICE_START_PENDING {
+            wait_for_state(&svc, SERVICE_RUNNING, timeout)?;
+        }
         let mut out = SERVICE_STATUS::default();
         unsafe {
             ControlService(svc.0, SERVICE_CONTROL_STOP, &mut out).map_err(|e| e.to_string())?;
@@ -671,4 +702,23 @@ pub fn restart_service(
     wait_for_state(&svc, SERVICE_RUNNING, timeout)?;
 
     get_service(name).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wait_transition_detects_target_and_failure() {
+        assert_eq!(
+            check_wait_transition(SERVICE_RUNNING, SERVICE_RUNNING, false),
+            Ok(true)
+        );
+        assert_eq!(
+            check_wait_transition(SERVICE_START_PENDING, SERVICE_RUNNING, true),
+            Ok(false)
+        );
+        assert!(check_wait_transition(SERVICE_STOPPED, SERVICE_RUNNING, true).is_err());
+        assert!(check_wait_transition(SERVICE_RUNNING, SERVICE_STOPPED, true).is_err());
+    }
 }

@@ -191,20 +191,27 @@ fn read_wide_at_offset(buf: &[u64], offset: u32) -> Option<String> {
 }
 
 pub fn list_sessions() -> Result<Vec<SessionInfo>, WIN32_ERROR> {
-    const MAX_SESSIONS: usize = 64;
-    let mut backing: Vec<Vec<u64>> = (0..MAX_SESSIONS)
-        .map(|_| alloc_trace_properties())
-        .collect();
-    let mut ptrs: Vec<*mut EVENT_TRACE_PROPERTIES> = backing
-        .iter_mut()
-        .map(|b| b.as_mut_ptr().cast::<EVENT_TRACE_PROPERTIES>())
-        .collect();
+    let mut max_sessions = 64usize;
+    let (backing, count) = loop {
+        let mut backing: Vec<Vec<u64>> = (0..max_sessions)
+            .map(|_| alloc_trace_properties())
+            .collect();
+        let mut ptrs: Vec<*mut EVENT_TRACE_PROPERTIES> = backing
+            .iter_mut()
+            .map(|b| b.as_mut_ptr().cast::<EVENT_TRACE_PROPERTIES>())
+            .collect();
 
-    let mut count = 0u32;
-    let status = unsafe { QueryAllTracesW(&mut ptrs, &mut count) };
-    if status != ERROR_SUCCESS {
-        return Err(status);
-    }
+        let mut count = 0u32;
+        let status = unsafe { QueryAllTracesW(&mut ptrs, &mut count) };
+        if status == windows::Win32::Foundation::ERROR_MORE_DATA && max_sessions < 4096 {
+            max_sessions *= 2;
+            continue;
+        }
+        if status != ERROR_SUCCESS {
+            return Err(status);
+        }
+        break (backing, count);
+    };
 
     let mut sessions = Vec::with_capacity(count as usize);
     for buf in backing.iter().take(count as usize) {

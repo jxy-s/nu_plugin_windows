@@ -5,13 +5,13 @@ use nu_protocol::{Span, Value, record};
 use windows::Win32::Foundation::{FILETIME, WIN32_ERROR};
 use windows::Win32::Security::Cryptography::{
     CERT_CONTEXT, CERT_FRIENDLY_NAME_PROP_ID, CERT_KEY_PROV_INFO_PROP_ID, CERT_NAME_RDN_TYPE,
-    CERT_NAME_SIMPLE_DISPLAY_TYPE, CERT_NCRYPT_KEY_HANDLE_PROP_ID, CERT_OPEN_STORE_FLAGS,
-    CERT_SHA1_HASH_PROP_ID, CERT_SHA256_HASH_PROP_ID, CERT_STORE_OPEN_EXISTING_FLAG,
-    CERT_STORE_PROV_SYSTEM_W, CERT_STORE_READONLY_FLAG, CERT_SYSTEM_STORE_CURRENT_USER_ID,
-    CERT_SYSTEM_STORE_FLAGS, CERT_SYSTEM_STORE_LOCAL_MACHINE_ID, CERT_SYSTEM_STORE_LOCATION_SHIFT,
-    CertCloseStore, CertEnumCertificatesInStore, CertEnumSystemStore,
-    CertGetCertificateContextProperty, CertGetNameStringW, CertOpenStore, HCERTSTORE,
-    PKCS_7_ASN_ENCODING, X509_ASN_ENCODING,
+    CERT_NAME_SIMPLE_DISPLAY_TYPE, CERT_NAME_STR_REVERSE_FLAG, CERT_NCRYPT_KEY_HANDLE_PROP_ID,
+    CERT_OPEN_STORE_FLAGS, CERT_SHA1_HASH_PROP_ID, CERT_SHA256_HASH_PROP_ID,
+    CERT_STORE_OPEN_EXISTING_FLAG, CERT_STORE_PROV_SYSTEM_W, CERT_STORE_READONLY_FLAG,
+    CERT_SYSTEM_STORE_CURRENT_USER_ID, CERT_SYSTEM_STORE_FLAGS, CERT_SYSTEM_STORE_LOCAL_MACHINE_ID,
+    CERT_SYSTEM_STORE_LOCATION_SHIFT, CERT_X500_NAME_STR, CertCloseStore,
+    CertEnumCertificatesInStore, CertEnumSystemStore, CertGetCertificateContextProperty,
+    CertGetNameStringW, CertOpenStore, HCERTSTORE, PKCS_7_ASN_ENCODING, X509_ASN_ENCODING,
 };
 use windows::core::{BOOL, PCWSTR};
 
@@ -96,9 +96,18 @@ fn open_system_store(store: &str, location: StoreLocation) -> Result<CertStoreGu
     }
 }
 
-fn get_name_string(cert: *const CERT_CONTEXT, name_type: u32, flags: u32) -> String {
-    let mut buf = vec![0u16; 512];
-    let len = unsafe { CertGetNameStringW(cert, name_type, flags, None, Some(&mut buf)) };
+fn get_name_string(
+    cert: *const CERT_CONTEXT,
+    name_type: u32,
+    flags: u32,
+    type_para: Option<*const c_void>,
+) -> String {
+    let needed = unsafe { CertGetNameStringW(cert, name_type, flags, type_para, None) };
+    if needed <= 1 {
+        return String::new();
+    }
+    let mut buf = vec![0u16; needed as usize];
+    let len = unsafe { CertGetNameStringW(cert, name_type, flags, type_para, Some(&mut buf)) };
     if len <= 1 {
         return String::new();
     }
@@ -137,10 +146,12 @@ fn bytes_to_hex(bytes: &[u8]) -> String {
 }
 
 fn extract_cert(cert: *const CERT_CONTEXT, include_der: bool) -> CertInfo {
-    let subject = get_name_string(cert, CERT_NAME_SIMPLE_DISPLAY_TYPE, 0);
-    let subject_dn = get_name_string(cert, CERT_NAME_RDN_TYPE, 0);
-    let issuer = get_name_string(cert, CERT_NAME_SIMPLE_DISPLAY_TYPE, 1);
-    let issuer_dn = get_name_string(cert, CERT_NAME_RDN_TYPE, 1);
+    let dn_flags: u32 = CERT_X500_NAME_STR.0 | CERT_NAME_STR_REVERSE_FLAG;
+    let dn_para = Some((&dn_flags as *const u32).cast::<c_void>());
+    let subject = get_name_string(cert, CERT_NAME_SIMPLE_DISPLAY_TYPE, 0, None);
+    let subject_dn = get_name_string(cert, CERT_NAME_RDN_TYPE, 0, dn_para);
+    let issuer = get_name_string(cert, CERT_NAME_SIMPLE_DISPLAY_TYPE, 1, None);
+    let issuer_dn = get_name_string(cert, CERT_NAME_RDN_TYPE, 1, dn_para);
 
     let thumbprint = get_prop_bytes(cert, CERT_SHA1_HASH_PROP_ID)
         .map(|b| bytes_to_hex(&b))
