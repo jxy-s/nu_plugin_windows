@@ -23,7 +23,7 @@ use windows::Win32::System::Services::{
 };
 use windows::core::{PCWSTR, PWSTR, Result};
 
-use crate::win_util::to_wide;
+use crate::win_util::{AlignedBuf, to_wide};
 
 /// RAII wrapper around a Win32 `SC_HANDLE`.
 pub struct ScHandle(SC_HANDLE);
@@ -266,7 +266,7 @@ fn query_config(svc: &ScHandle) -> Result<RawConfig> {
         }
     }
 
-    let mut buf = vec![0u8; needed as usize];
+    let mut buf = AlignedBuf::new_bytes(needed as usize);
     unsafe {
         QueryServiceConfigW(
             svc.0,
@@ -300,12 +300,12 @@ fn query_description(svc: &ScHandle) -> Option<String> {
     if needed == 0 {
         return None;
     }
-    let mut buf = vec![0u8; needed as usize];
+    let mut buf = AlignedBuf::new_bytes(needed as usize);
     unsafe {
         QueryServiceConfig2W(
             svc.0,
             SERVICE_CONFIG_DESCRIPTION,
-            Some(&mut buf),
+            Some(buf.as_bytes_mut()),
             &mut needed,
         )
         .ok()?;
@@ -316,12 +316,12 @@ fn query_description(svc: &ScHandle) -> Option<String> {
 
 fn query_delayed_auto_start(svc: &ScHandle) -> Option<bool> {
     let mut needed = 0u32;
-    let mut buf = vec![0u8; std::mem::size_of::<SERVICE_DELAYED_AUTO_START_INFO>()];
+    let mut buf = AlignedBuf::new_bytes(std::mem::size_of::<SERVICE_DELAYED_AUTO_START_INFO>());
     unsafe {
         QueryServiceConfig2W(
             svc.0,
             SERVICE_CONFIG_DELAYED_AUTO_START_INFO,
-            Some(&mut buf),
+            Some(buf.as_bytes_mut()),
             &mut needed,
         )
         .ok()?;
@@ -332,9 +332,14 @@ fn query_delayed_auto_start(svc: &ScHandle) -> Option<bool> {
 
 fn query_status_process(svc: &ScHandle) -> Result<SERVICE_STATUS_PROCESS> {
     let mut needed = 0u32;
-    let mut buf = vec![0u8; std::mem::size_of::<SERVICE_STATUS_PROCESS>()];
+    let mut buf = AlignedBuf::new_bytes(std::mem::size_of::<SERVICE_STATUS_PROCESS>());
     unsafe {
-        QueryServiceStatusEx(svc.0, SC_STATUS_PROCESS_INFO, Some(&mut buf), &mut needed)?;
+        QueryServiceStatusEx(
+            svc.0,
+            SC_STATUS_PROCESS_INFO,
+            Some(buf.as_bytes_mut()),
+            &mut needed,
+        )?;
     }
     let status = unsafe { *buf.as_ptr().cast::<SERVICE_STATUS_PROCESS>() };
     Ok(status)
@@ -365,7 +370,7 @@ pub fn list_services(filter: ServiceFilter, state: StateFilter) -> Result<Vec<Se
         }
     }
 
-    let mut buf = vec![0u8; (needed as usize).max(4096)];
+    let mut buf = AlignedBuf::new_bytes((needed as usize).max(4096));
     let mut entries = Vec::new();
     resume = 0;
 
@@ -378,7 +383,7 @@ pub fn list_services(filter: ServiceFilter, state: StateFilter) -> Result<Vec<Se
                 SC_ENUM_PROCESS_INFO,
                 filter.to_raw(),
                 state.to_raw(),
-                Some(&mut buf),
+                Some(buf.as_bytes_mut()),
                 &mut needed,
                 &mut returned,
                 Some(&mut resume),
@@ -464,7 +469,7 @@ pub fn list_service_names_fast() -> Result<Vec<(String, String, &'static str)>> 
         }
     }
 
-    let mut buf = vec![0u8; (needed as usize).max(4096)];
+    let mut buf = AlignedBuf::new_bytes((needed as usize).max(4096));
     let mut out = Vec::new();
     resume = 0;
 
@@ -477,7 +482,7 @@ pub fn list_service_names_fast() -> Result<Vec<(String, String, &'static str)>> 
                 SC_ENUM_PROCESS_INFO,
                 SERVICE_WIN32,
                 SERVICE_STATE_ALL,
-                Some(&mut buf),
+                Some(buf.as_bytes_mut()),
                 &mut needed,
                 &mut returned,
                 Some(&mut resume),

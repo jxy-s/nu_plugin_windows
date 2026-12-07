@@ -29,7 +29,7 @@ use windows::Win32::System::Threading::{
 };
 use windows::core::{GUID, PCWSTR, PWSTR};
 
-use crate::win_util::{filetime_to_value, from_wide_slice, to_wide};
+use crate::win_util::{AlignedBuf, filetime_to_value, from_wide_slice, to_wide};
 
 #[derive(Debug, Clone)]
 pub struct ProviderInfo {
@@ -98,7 +98,7 @@ pub fn list_providers() -> Result<Vec<ProviderInfo>, WIN32_ERROR> {
         return Err(WIN32_ERROR(first));
     }
 
-    let mut buf = vec![0u8; (size as usize).max(64)];
+    let mut buf = AlignedBuf::new_bytes((size as usize).max(64));
     let status = unsafe {
         TdhEnumerateProviders(
             Some(buf.as_mut_ptr().cast::<PROVIDER_ENUMERATION_INFO>()),
@@ -381,7 +381,7 @@ fn decode_tdh_properties(
         return (None, None, Record::new());
     }
 
-    let mut tei_buf = vec![0u8; size as usize];
+    let mut tei_buf = AlignedBuf::new_bytes(size as usize);
     let status = unsafe {
         TdhGetEventInformation(
             rec,
@@ -395,8 +395,9 @@ fn decode_tdh_properties(
     }
 
     let tei = unsafe { &*tei_buf.as_ptr().cast::<TRACE_EVENT_INFO>() };
-    let task_name = read_tei_string(&tei_buf, tei.TaskNameOffset);
-    let opcode_name = read_tei_string(&tei_buf, tei.OpcodeNameOffset);
+    let tei_bytes = tei_buf.as_bytes();
+    let task_name = read_tei_string(tei_bytes, tei.TaskNameOffset);
+    let opcode_name = read_tei_string(tei_bytes, tei.OpcodeNameOffset);
 
     let ptr_size: u32 = if (rec.EventHeader.Flags & (EVENT_HEADER_FLAG_32_BIT_HEADER as u16)) != 0 {
         4
@@ -421,7 +422,7 @@ fn decode_tdh_properties(
         }
         let Some((prop_name, final_val)) = decode_property_at(
             tei,
-            &tei_buf,
+            tei_bytes,
             props_base,
             total_count,
             i,

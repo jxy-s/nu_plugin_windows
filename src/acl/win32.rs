@@ -2,20 +2,18 @@ use std::ffi::c_void;
 
 use nu_protocol::{Span, Value, record};
 use windows::Win32::Foundation::{
-    ERROR_HANDLE_EOF, ERROR_SUCCESS, HANDLE, HLOCAL, INVALID_HANDLE_VALUE, LocalFree, WIN32_ERROR,
+    ERROR_HANDLE_EOF, ERROR_SUCCESS, HANDLE, INVALID_HANDLE_VALUE, WIN32_ERROR,
 };
 use windows::Win32::Security::Authorization::{
-    ConvertSecurityDescriptorToStringSecurityDescriptorW, ConvertSidToStringSidW,
-    GetNamedSecurityInfoW, GetSecurityInfo, SDDL_REVISION_1, SE_FILE_OBJECT, SE_OBJECT_TYPE,
-    SE_REGISTRY_KEY, SE_SERVICE,
+    ConvertSecurityDescriptorToStringSecurityDescriptorW, GetNamedSecurityInfoW, GetSecurityInfo,
+    SDDL_REVISION_1, SE_FILE_OBJECT, SE_OBJECT_TYPE, SE_REGISTRY_KEY, SE_SERVICE,
 };
 use windows::Win32::Security::{
     ACCESS_ALLOWED_ACE, ACCESS_DENIED_ACE, ACE_HEADER, ACL, ACL_SIZE_INFORMATION,
     AclSizeInformation, CONTAINER_INHERIT_ACE, DACL_SECURITY_INFORMATION,
     GROUP_SECURITY_INFORMATION, GetAce, GetAclInformation, GetSecurityDescriptorControl,
-    INHERIT_ONLY_ACE, INHERITED_ACE, LookupAccountSidW, NO_PROPAGATE_INHERIT_ACE,
-    OBJECT_INHERIT_ACE, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SE_DACL_PROTECTED,
-    SID_NAME_USE,
+    INHERIT_ONLY_ACE, INHERITED_ACE, NO_PROPAGATE_INHERIT_ACE, OBJECT_INHERIT_ACE,
+    OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SE_DACL_PROTECTED,
 };
 use windows::Win32::Storage::FileSystem::{
     FindClose, FindFirstStreamW, FindNextStreamW, FindStreamInfoStandard, WIN32_FIND_STREAM_DATA,
@@ -26,20 +24,9 @@ use windows::Win32::System::Registry::{
 };
 use windows::core::{PCWSTR, PWSTR};
 
-use crate::win_util::{from_wide_slice, last_win32_error, to_wide};
-
-/// RAII wrapper for Win32 `LocalAlloc`-allocated pointers freed with `LocalFree`.
-struct LocalGuard(*mut c_void);
-
-impl Drop for LocalGuard {
-    fn drop(&mut self) {
-        if !self.0.is_null() {
-            unsafe {
-                let _ = LocalFree(Some(HLOCAL(self.0)));
-            }
-        }
-    }
-}
+use crate::win_util::{
+    LocalGuard, from_wide_slice, last_win32_error, lookup_sid_account, sid_to_string, to_wide,
+};
 
 /// RAII wrapper for `FindFirstStreamW` search handle.
 struct FindHandle(HANDLE);
@@ -109,65 +96,6 @@ pub struct AdsEntry {
     pub stream: String,
     pub size: i64,
     pub is_default: bool,
-}
-
-pub fn sid_to_string(sid: PSID) -> Option<String> {
-    if sid.is_invalid() {
-        return None;
-    }
-    let mut ptr = PWSTR::null();
-    unsafe {
-        ConvertSidToStringSidW(sid, &mut ptr).ok()?;
-    }
-    let _guard = LocalGuard(ptr.0.cast::<c_void>());
-    unsafe { ptr.to_string().ok() }
-}
-
-pub fn lookup_sid_account(sid: PSID) -> Option<String> {
-    if sid.is_invalid() {
-        return None;
-    }
-    let mut name_len = 0u32;
-    let mut domain_len = 0u32;
-    let mut use_type = SID_NAME_USE::default();
-
-    let _ = unsafe {
-        LookupAccountSidW(
-            PCWSTR::null(),
-            sid,
-            None,
-            &mut name_len,
-            None,
-            &mut domain_len,
-            &mut use_type,
-        )
-    };
-    if name_len == 0 {
-        return None;
-    }
-
-    let mut name_buf = vec![0u16; name_len as usize];
-    let mut domain_buf = vec![0u16; domain_len.max(1) as usize];
-    unsafe {
-        LookupAccountSidW(
-            PCWSTR::null(),
-            sid,
-            Some(PWSTR(name_buf.as_mut_ptr())),
-            &mut name_len,
-            Some(PWSTR(domain_buf.as_mut_ptr())),
-            &mut domain_len,
-            &mut use_type,
-        )
-        .ok()?;
-    }
-
-    let name = from_wide_slice(&name_buf[..name_len as usize]);
-    let domain = from_wide_slice(&domain_buf[..domain_len as usize]);
-    if domain.is_empty() {
-        Some(name)
-    } else {
-        Some(format!("{domain}\\{name}"))
-    }
 }
 
 fn sd_to_sddl(sd: PSECURITY_DESCRIPTOR) -> Option<String> {

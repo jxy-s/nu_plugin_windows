@@ -2,10 +2,7 @@ use std::collections::HashMap;
 use std::ffi::c_void;
 use std::net::{Ipv4Addr, Ipv6Addr};
 
-use windows::Win32::Foundation::{
-    CloseHandle, ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS, HANDLE, INVALID_HANDLE_VALUE,
-    WIN32_ERROR,
-};
+use windows::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS, WIN32_ERROR};
 use windows::Win32::NetworkManagement::IpHelper::{
     GetExtendedTcpTable, GetExtendedUdpTable, MIB_TCP6TABLE_OWNER_PID, MIB_TCPTABLE_OWNER_PID,
     MIB_UDP6TABLE_OWNER_PID, MIB_UDPTABLE_OWNER_PID, TCP_TABLE_OWNER_PID_ALL, UDP_TABLE_OWNER_PID,
@@ -15,19 +12,7 @@ use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
 
-use crate::win_util::from_wide_slice;
-
-struct WinHandle(HANDLE);
-
-impl Drop for WinHandle {
-    fn drop(&mut self) {
-        if !self.0.is_invalid() && self.0 != INVALID_HANDLE_VALUE {
-            unsafe {
-                let _ = CloseHandle(self.0);
-            }
-        }
-    }
-}
+use crate::win_util::{AlignedBuf, WinHandle, from_wide_slice};
 
 #[derive(Debug, Clone, Copy)]
 pub enum ProtoFilter {
@@ -113,14 +98,14 @@ fn port_from_network(raw: u32) -> u16 {
     u16::from_be((raw & 0xFFFF) as u16)
 }
 
-fn fetch_tcp_table(af: u32) -> Result<Vec<u8>, WIN32_ERROR> {
+fn fetch_tcp_table(af: u32) -> Result<AlignedBuf, WIN32_ERROR> {
     let mut size = 0u32;
     let first =
         unsafe { GetExtendedTcpTable(None, &mut size, true, af, TCP_TABLE_OWNER_PID_ALL, 0) };
     if first != ERROR_INSUFFICIENT_BUFFER.0 && first != ERROR_SUCCESS.0 {
         return Err(WIN32_ERROR(first));
     }
-    let mut buf = vec![0u8; (size as usize).max(64)];
+    let mut buf = AlignedBuf::new_bytes((size as usize).max(64));
     loop {
         let mut len = buf.len() as u32;
         let res = unsafe {
@@ -134,7 +119,7 @@ fn fetch_tcp_table(af: u32) -> Result<Vec<u8>, WIN32_ERROR> {
             )
         };
         if res == ERROR_INSUFFICIENT_BUFFER.0 {
-            buf.resize((len as usize) + 1024, 0);
+            buf.resize_bytes((len as usize) + 1024);
             continue;
         }
         if res != ERROR_SUCCESS.0 {
@@ -144,13 +129,13 @@ fn fetch_tcp_table(af: u32) -> Result<Vec<u8>, WIN32_ERROR> {
     }
 }
 
-fn fetch_udp_table(af: u32) -> Result<Vec<u8>, WIN32_ERROR> {
+fn fetch_udp_table(af: u32) -> Result<AlignedBuf, WIN32_ERROR> {
     let mut size = 0u32;
     let first = unsafe { GetExtendedUdpTable(None, &mut size, true, af, UDP_TABLE_OWNER_PID, 0) };
     if first != ERROR_INSUFFICIENT_BUFFER.0 && first != ERROR_SUCCESS.0 {
         return Err(WIN32_ERROR(first));
     }
-    let mut buf = vec![0u8; (size as usize).max(64)];
+    let mut buf = AlignedBuf::new_bytes((size as usize).max(64));
     loop {
         let mut len = buf.len() as u32;
         let res = unsafe {
@@ -164,7 +149,7 @@ fn fetch_udp_table(af: u32) -> Result<Vec<u8>, WIN32_ERROR> {
             )
         };
         if res == ERROR_INSUFFICIENT_BUFFER.0 {
-            buf.resize((len as usize) + 1024, 0);
+            buf.resize_bytes((len as usize) + 1024);
             continue;
         }
         if res != ERROR_SUCCESS.0 {

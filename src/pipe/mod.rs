@@ -2,38 +2,20 @@ use std::ffi::c_void;
 
 use nu_plugin::{EngineInterface, EvaluatedCall, PluginCommand, SimplePluginCommand};
 use nu_protocol::{Category, LabeledError, Signature, SyntaxShape, Type, Value, record};
-use windows::Win32::Foundation::{
-    CloseHandle, GENERIC_READ, HANDLE, INVALID_HANDLE_VALUE, WIN32_ERROR,
-};
+use windows::Win32::Foundation::{GENERIC_READ, HANDLE, WIN32_ERROR};
 use windows::Win32::Storage::FileSystem::{
     CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
 };
-use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
-use windows::core::{PCSTR, PCWSTR};
+use windows::core::PCWSTR;
 
 use crate::WindowsPlugin;
-use crate::win_util::{from_wide_slice, last_win32_error, to_wide, win32_code_error};
+use crate::win_util::{
+    AlignedBuf, IoStatusBlock, NtQueryDirectoryFile, WinHandle, from_wide_slice, last_win32_error,
+    to_wide, win32_code_error,
+};
 
 pub fn commands() -> Vec<Box<dyn PluginCommand<Plugin = WindowsPlugin>>> {
     vec![Box::new(PipeList)]
-}
-
-struct WinHandle(HANDLE);
-
-impl Drop for WinHandle {
-    fn drop(&mut self) {
-        if !self.0.is_invalid() && self.0 != INVALID_HANDLE_VALUE {
-            unsafe {
-                let _ = CloseHandle(self.0);
-            }
-        }
-    }
-}
-
-#[repr(C)]
-struct IoStatusBlock {
-    status: i32,
-    information: usize,
 }
 
 #[repr(C)]
@@ -50,20 +32,6 @@ struct FileDirectoryInformation {
     file_name_length: u32,
     file_name: [u16; 1],
 }
-
-type NtQueryDirectoryFileFn = unsafe extern "system" fn(
-    HANDLE,
-    HANDLE,
-    *const c_void,
-    *const c_void,
-    *mut IoStatusBlock,
-    *mut c_void,
-    u32,
-    u32,
-    u8,
-    *const c_void,
-    u8,
-) -> i32;
 
 const STATUS_NO_MORE_FILES: i32 = 0x8000_0006u32 as i32;
 const FILE_DIRECTORY_INFORMATION_CLASS: u32 = 1;
@@ -90,14 +58,7 @@ fn list_named_pipes() -> Result<Vec<PipeEntry>, WIN32_ERROR> {
     .map_err(|_| last_win32_error())?;
     let guard = WinHandle(handle);
 
-    let ntdll_wide = to_wide("ntdll.dll");
-    let ntdll =
-        unsafe { GetModuleHandleW(PCWSTR(ntdll_wide.as_ptr())) }.map_err(|_| last_win32_error())?;
-    let proc = unsafe { GetProcAddress(ntdll, PCSTR(c"NtQueryDirectoryFile".as_ptr().cast())) }
-        .ok_or_else(last_win32_error)?;
-    let nt_qdf: NtQueryDirectoryFileFn = unsafe { std::mem::transmute(proc) };
-
-    let mut buf = vec![0u8; 64 * 1024];
+    let mut buf = AlignedBuf::new_bytes(64 * 1024);
     let mut entries = Vec::new();
     let mut restart: u8 = 1;
 
@@ -107,7 +68,7 @@ fn list_named_pipes() -> Result<Vec<PipeEntry>, WIN32_ERROR> {
             information: 0,
         };
         let status = unsafe {
-            nt_qdf(
+            NtQueryDirectoryFile(
                 guard.0,
                 HANDLE::default(),
                 std::ptr::null(),

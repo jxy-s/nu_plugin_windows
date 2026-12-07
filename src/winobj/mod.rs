@@ -7,45 +7,18 @@ use nu_protocol::engine::{ArgType, ExperimentalMarker};
 use nu_protocol::{
     Category, DynamicSuggestion, LabeledError, Signature, SyntaxShape, Type, Value, record,
 };
-use windows::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
-use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
-use windows::core::{PCSTR, PCWSTR};
+use windows::Win32::Foundation::HANDLE;
 
 use crate::WindowsPlugin;
 use crate::complete::{positional_prefix, quote_if_needed, suggestion};
-use crate::win_util::{complete_kernel_object_types, from_wide_slice, to_wide};
+use crate::win_util::{
+    AlignedBuf, NtOpenDirectoryObject, NtOpenSymbolicLinkObject, NtQueryDirectoryObject,
+    NtQuerySymbolicLinkObject, ObjectAttributes, UnicodeString, WinHandle,
+    complete_kernel_object_types, to_wide, unicode_string_to_string,
+};
 
 pub fn commands() -> Vec<Box<dyn PluginCommand<Plugin = WindowsPlugin>>> {
     vec![Box::new(WinObj)]
-}
-
-struct WinHandle(HANDLE);
-
-impl Drop for WinHandle {
-    fn drop(&mut self) {
-        if !self.0.is_invalid() && self.0 != INVALID_HANDLE_VALUE {
-            unsafe {
-                let _ = CloseHandle(self.0);
-            }
-        }
-    }
-}
-
-#[repr(C)]
-struct UnicodeString {
-    length: u16,
-    max_length: u16,
-    buffer: *mut u16,
-}
-
-#[repr(C)]
-struct ObjectAttributes {
-    length: u32,
-    root_directory: HANDLE,
-    object_name: *const UnicodeString,
-    attributes: u32,
-    security_descriptor: *const c_void,
-    security_quality_of_service: *const c_void,
 }
 
 #[repr(C)]
@@ -53,15 +26,6 @@ struct ObjectDirectoryInformation {
     name: UnicodeString,
     type_name: UnicodeString,
 }
-
-type NtOpenDirectoryObjectFn =
-    unsafe extern "system" fn(*mut HANDLE, u32, *const ObjectAttributes) -> i32;
-type NtQueryDirectoryObjectFn =
-    unsafe extern "system" fn(HANDLE, *mut c_void, u32, u8, u8, *mut u32, *mut u32) -> i32;
-type NtOpenSymbolicLinkObjectFn =
-    unsafe extern "system" fn(*mut HANDLE, u32, *const ObjectAttributes) -> i32;
-type NtQuerySymbolicLinkObjectFn =
-    unsafe extern "system" fn(HANDLE, *mut UnicodeString, *mut u32) -> i32;
 
 const DIRECTORY_QUERY: u32 = 0x0001;
 const SYMBOLIC_LINK_QUERY: u32 = 0x0001;
@@ -95,20 +59,7 @@ fn join_nt_path(dir: &str, name: &str) -> String {
     }
 }
 
-fn unicode_to_string(us: &UnicodeString) -> String {
-    if us.buffer.is_null() || us.length == 0 {
-        return String::new();
-    }
-    let slice = unsafe { std::slice::from_raw_parts(us.buffer, (us.length / 2) as usize) };
-    from_wide_slice(slice)
-}
-
-fn resolve_symlink(
-    open_sym: NtOpenSymbolicLinkObjectFn,
-    query_sym: NtQuerySymbolicLinkObjectFn,
-    root: HANDLE,
-    name: &str,
-) -> Option<String> {
+fn resolve_symlink(root: HANDLE, name: &str) -> Option<String> {
     let mut wide = to_wide(name);
     let byte_len = ((wide.len().saturating_sub(1)) * 2) as u16;
     let us = UnicodeString {
@@ -126,7 +77,7 @@ fn resolve_symlink(
     };
 
     let mut link_handle = HANDLE::default();
-    let status = unsafe { open_sym(&mut link_handle, SYMBOLIC_LINK_QUERY, &oa) };
+    let status = unsafe { NtOpenSymbolicLinkObject(&mut link_handle, SYMBOLIC_LINK_QUERY, &oa) };
     if status < 0 {
         return None;
     }
@@ -139,39 +90,15 @@ fn resolve_symlink(
         buffer: target_buf.as_mut_ptr(),
     };
     let mut returned = 0u32;
-    let qstatus = unsafe { query_sym(link_handle, &mut target_us, &mut returned) };
+    let qstatus = unsafe { NtQuerySymbolicLinkObject(link_handle, &mut target_us, &mut returned) };
     if qstatus < 0 {
         return None;
     }
-    let s = unicode_to_string(&target_us);
+    let s = unicode_string_to_string(&target_us);
     if s.is_empty() { None } else { Some(s) }
 }
 
 fn list_object_directory(dir_path: &str, resolve_links: bool) -> Result<Vec<ObjEntry>, i32> {
-    let ntdll_wide = to_wide("ntdll.dll");
-    let ntdll = unsafe { GetModuleHandleW(PCWSTR(ntdll_wide.as_ptr())) }.map_err(|_| -1)?;
-
-    let open_dir: NtOpenDirectoryObjectFn = unsafe {
-        std::mem::transmute(
-            GetProcAddress(ntdll, PCSTR(c"NtOpenDirectoryObject".as_ptr().cast())).ok_or(-1)?,
-        )
-    };
-    let query_dir: NtQueryDirectoryObjectFn = unsafe {
-        std::mem::transmute(
-            GetProcAddress(ntdll, PCSTR(c"NtQueryDirectoryObject".as_ptr().cast())).ok_or(-1)?,
-        )
-    };
-    let open_sym: NtOpenSymbolicLinkObjectFn = unsafe {
-        std::mem::transmute(
-            GetProcAddress(ntdll, PCSTR(c"NtOpenSymbolicLinkObject".as_ptr().cast())).ok_or(-1)?,
-        )
-    };
-    let query_sym: NtQuerySymbolicLinkObjectFn = unsafe {
-        std::mem::transmute(
-            GetProcAddress(ntdll, PCSTR(c"NtQuerySymbolicLinkObject".as_ptr().cast())).ok_or(-1)?,
-        )
-    };
-
     let norm = normalize_nt_path(dir_path);
     let mut wide = to_wide(&norm);
     let byte_len = ((wide.len().saturating_sub(1)) * 2) as u16;
@@ -190,13 +117,13 @@ fn list_object_directory(dir_path: &str, resolve_links: bool) -> Result<Vec<ObjE
     };
 
     let mut dir_handle = HANDLE::default();
-    let status = unsafe { open_dir(&mut dir_handle, DIRECTORY_QUERY, &oa) };
+    let status = unsafe { NtOpenDirectoryObject(&mut dir_handle, DIRECTORY_QUERY, &oa) };
     if status < 0 {
         return Err(status);
     }
     let dir_guard = WinHandle(dir_handle);
 
-    let mut buf = vec![0u8; 64 * 1024];
+    let mut buf = AlignedBuf::new_bytes(64 * 1024);
     let mut context = 0u32;
     let mut restart: u8 = 1;
     let mut entries = Vec::new();
@@ -204,7 +131,7 @@ fn list_object_directory(dir_path: &str, resolve_links: bool) -> Result<Vec<ObjE
     loop {
         let mut ret_len = 0u32;
         let qstatus = unsafe {
-            query_dir(
+            NtQueryDirectoryObject(
                 dir_guard.0,
                 buf.as_mut_ptr().cast::<c_void>(),
                 buf.len() as u32,
@@ -229,10 +156,10 @@ fn list_object_directory(dir_path: &str, resolve_links: bool) -> Result<Vec<ObjE
             if item.name.buffer.is_null() && item.type_name.buffer.is_null() {
                 break;
             }
-            let name = unicode_to_string(&item.name);
-            let obj_type = unicode_to_string(&item.type_name);
+            let name = unicode_string_to_string(&item.name);
+            let obj_type = unicode_string_to_string(&item.type_name);
             let target = if resolve_links && obj_type == "SymbolicLink" {
-                resolve_symlink(open_sym, query_sym, dir_guard.0, &name)
+                resolve_symlink(dir_guard.0, &name)
             } else {
                 None
             };

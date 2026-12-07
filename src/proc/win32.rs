@@ -3,17 +3,15 @@ use std::ffi::c_void;
 use std::sync::{Mutex, OnceLock};
 
 use windows::Win32::Foundation::{
-    CloseHandle, DUPLICATE_CLOSE_SOURCE, DUPLICATE_HANDLE_OPTIONS, DuplicateHandle, HANDLE, HLOCAL,
-    INVALID_HANDLE_VALUE, LocalFree, WAIT_OBJECT_0, WIN32_ERROR,
+    CloseHandle, DUPLICATE_CLOSE_SOURCE, DUPLICATE_HANDLE_OPTIONS, DuplicateHandle, HANDLE,
+    WAIT_OBJECT_0, WIN32_ERROR,
 };
-use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
 use windows::Win32::Security::{
-    GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, LookupAccountSidW,
-    LookupPrivilegeNameW, PSID, SE_PRIVILEGE_ENABLED, SE_PRIVILEGE_ENABLED_BY_DEFAULT,
-    SE_PRIVILEGE_REMOVED, SID_NAME_USE, TOKEN_ELEVATION, TOKEN_ELEVATION_TYPE, TOKEN_GROUPS,
-    TOKEN_INFORMATION_CLASS, TOKEN_MANDATORY_LABEL, TOKEN_PRIVILEGES, TOKEN_QUERY, TOKEN_USER,
-    TokenElevation, TokenElevationType, TokenGroups, TokenIntegrityLevel, TokenIsAppContainer,
-    TokenPrivileges, TokenSessionId, TokenUser,
+    GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, LookupPrivilegeNameW,
+    SE_PRIVILEGE_ENABLED, SE_PRIVILEGE_ENABLED_BY_DEFAULT, SE_PRIVILEGE_REMOVED, TOKEN_ELEVATION,
+    TOKEN_ELEVATION_TYPE, TOKEN_GROUPS, TOKEN_INFORMATION_CLASS, TOKEN_MANDATORY_LABEL,
+    TOKEN_PRIVILEGES, TOKEN_QUERY, TOKEN_USER, TokenElevation, TokenElevationType, TokenGroups,
+    TokenIntegrityLevel, TokenIsAppContainer, TokenPrivileges, TokenSessionId, TokenUser,
 };
 use windows::Win32::Storage::FileSystem::{
     FILE_NAME_NORMALIZED, GETFINALPATHNAMEBYHANDLE_FLAGS, GetFinalPathNameByHandleW,
@@ -23,39 +21,17 @@ use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, MODULEENTRY32W, Module32FirstW, Module32NextW, PROCESSENTRY32W,
     Process32FirstW, Process32NextW, TH32CS_SNAPMODULE, TH32CS_SNAPMODULE32, TH32CS_SNAPPROCESS,
 };
-use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows::Win32::System::Threading::{
     CreateEventW, CreateThread, GetCurrentProcess, INFINITE, IsWow64Process, OpenProcess,
     OpenProcessToken, PROCESS_DUP_HANDLE, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
     QueryFullProcessImageNameW, ResetEvent, SetEvent, TerminateThread, WaitForSingleObject,
 };
-use windows::core::{BOOL, PCSTR, PCWSTR, PWSTR};
+use windows::core::{BOOL, PCWSTR, PWSTR};
 
-use crate::win_util::{from_wide_slice, last_win32_error, to_wide};
-
-struct WinHandle(HANDLE);
-
-impl Drop for WinHandle {
-    fn drop(&mut self) {
-        if !self.0.is_invalid() && self.0 != INVALID_HANDLE_VALUE {
-            unsafe {
-                let _ = CloseHandle(self.0);
-            }
-        }
-    }
-}
-
-struct LocalGuard(*mut c_void);
-
-impl Drop for LocalGuard {
-    fn drop(&mut self) {
-        if !self.0.is_null() {
-            unsafe {
-                let _ = LocalFree(Some(HLOCAL(self.0)));
-            }
-        }
-    }
-}
+use crate::win_util::{
+    AlignedBuf, NtQueryObject, NtQuerySystemInformation, UnicodeString, WinHandle, from_wide_slice,
+    last_win32_error, lookup_sid_account, sid_to_string, unicode_string_to_string,
+};
 
 #[derive(Debug, Clone)]
 pub struct ProcessSummary {
@@ -120,72 +96,13 @@ pub struct HandleInfo {
     pub name: Option<String>,
 }
 
-fn sid_to_string(sid: PSID) -> Option<String> {
-    if sid.is_invalid() {
-        return None;
-    }
-    let mut ptr = PWSTR::null();
-    unsafe {
-        ConvertSidToStringSidW(sid, &mut ptr).ok()?;
-    }
-    let _guard = LocalGuard(ptr.0.cast::<c_void>());
-    unsafe { ptr.to_string().ok() }
-}
-
-fn lookup_sid_account(sid: PSID) -> Option<String> {
-    if sid.is_invalid() {
-        return None;
-    }
-    let mut name_len = 0u32;
-    let mut domain_len = 0u32;
-    let mut use_type = SID_NAME_USE::default();
-
-    let _ = unsafe {
-        LookupAccountSidW(
-            PCWSTR::null(),
-            sid,
-            None,
-            &mut name_len,
-            None,
-            &mut domain_len,
-            &mut use_type,
-        )
-    };
-    if name_len == 0 {
-        return None;
-    }
-
-    let mut name_buf = vec![0u16; name_len as usize];
-    let mut domain_buf = vec![0u16; domain_len.max(1) as usize];
-    unsafe {
-        LookupAccountSidW(
-            PCWSTR::null(),
-            sid,
-            Some(PWSTR(name_buf.as_mut_ptr())),
-            &mut name_len,
-            Some(PWSTR(domain_buf.as_mut_ptr())),
-            &mut domain_len,
-            &mut use_type,
-        )
-        .ok()?;
-    }
-
-    let name = from_wide_slice(&name_buf[..name_len as usize]);
-    let domain = from_wide_slice(&domain_buf[..domain_len as usize]);
-    if domain.is_empty() {
-        Some(name)
-    } else {
-        Some(format!("{domain}\\{name}"))
-    }
-}
-
-fn get_token_info_buf(token: HANDLE, class: TOKEN_INFORMATION_CLASS) -> Option<Vec<u8>> {
+fn get_token_info_buf(token: HANDLE, class: TOKEN_INFORMATION_CLASS) -> Option<AlignedBuf> {
     let mut needed = 0u32;
     let _ = unsafe { GetTokenInformation(token, class, None, 0, &mut needed) };
     if needed == 0 {
         return None;
     }
-    let mut buf = vec![0u8; needed as usize];
+    let mut buf = AlignedBuf::new_bytes(needed as usize);
     unsafe {
         GetTokenInformation(
             token,
@@ -300,7 +217,10 @@ pub fn inspect_process_basic(pid: u32) -> ProcessEnrichment {
             let tok = WinHandle(tok_raw);
             let sid = get_token_info_buf(tok.0, TokenSessionId)
                 .filter(|b| b.len() >= 4)
-                .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+                .map(|b| {
+            let s = b.as_bytes();
+            u32::from_le_bytes([s[0], s[1], s[2], s[3]])
+        });
             let (u, _) = read_token_user(tok.0);
             let integ = read_token_integrity(tok.0).map(|(s, _)| s);
             let elev = read_token_elevated(tok.0);
@@ -413,11 +333,17 @@ pub fn get_token_detail(pid: u32) -> Result<TokenDetail, WIN32_ERROR> {
 
     let session_id = get_token_info_buf(tok.0, TokenSessionId)
         .filter(|b| b.len() >= 4)
-        .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+        .map(|b| {
+            let s = b.as_bytes();
+            u32::from_le_bytes([s[0], s[1], s[2], s[3]])
+        });
 
     let app_container = get_token_info_buf(tok.0, TokenIsAppContainer)
         .filter(|b| b.len() >= 4)
-        .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) != 0);
+        .map(|b| {
+            let s = b.as_bytes();
+            u32::from_le_bytes([s[0], s[1], s[2], s[3]]) != 0
+        });
 
     let mut privileges = Vec::new();
     if let Some(buf) = get_token_info_buf(tok.0, TokenPrivileges) {
@@ -534,13 +460,6 @@ pub fn list_modules(pid: u32) -> Result<Vec<ModuleInfo>, WIN32_ERROR> {
 // ---------------------------------------------------------------------------
 
 #[repr(C)]
-struct UnicodeString {
-    length: u16,
-    max_length: u16,
-    buffer: *const u16,
-}
-
-#[repr(C)]
 struct SystemHandleTableEntryInfoEx {
     object: *mut c_void,
     unique_process_id: usize,
@@ -559,24 +478,17 @@ struct SystemHandleInformationEx {
     handles: [SystemHandleTableEntryInfoEx; 1],
 }
 
-type NtQuerySystemInformationFn = unsafe extern "system" fn(u32, *mut c_void, u32, *mut u32) -> i32;
-type NtQueryObjectFn = unsafe extern "system" fn(HANDLE, u32, *mut c_void, u32, *mut u32) -> i32;
-
 const STATUS_INFO_LENGTH_MISMATCH: i32 = 0xC000_0004u32 as i32;
 const SYSTEM_EXTENDED_HANDLE_INFORMATION: u32 = 64;
 const OBJECT_NAME_INFORMATION: u32 = 1;
 const OBJECT_TYPE_INFORMATION: u32 = 2;
 
-fn query_unicode_object_info(
-    nt_query_object: NtQueryObjectFn,
-    handle: HANDLE,
-    info_class: u32,
-) -> Option<String> {
-    let mut buf = vec![0u8; 4096];
+fn query_unicode_object_info(handle: HANDLE, info_class: u32) -> Option<String> {
+    let mut buf = AlignedBuf::new_bytes(4096);
     let mut ret_len = 0u32;
     loop {
         let status = unsafe {
-            nt_query_object(
+            NtQueryObject(
                 handle,
                 info_class,
                 buf.as_mut_ptr().cast::<c_void>(),
@@ -588,7 +500,7 @@ fn query_unicode_object_info(
             && (ret_len as usize) > buf.len()
             && ret_len <= 65536
         {
-            buf.resize((ret_len as usize) + 64, 0);
+            buf.resize_bytes((ret_len as usize) + 64);
             continue;
         }
         if status < 0 {
@@ -597,11 +509,7 @@ fn query_unicode_object_info(
         break;
     }
     let us = unsafe { &*buf.as_ptr().cast::<UnicodeString>() };
-    if us.buffer.is_null() || us.length == 0 {
-        return None;
-    }
-    let units = unsafe { std::slice::from_raw_parts(us.buffer, (us.length / 2) as usize) };
-    let s = from_wide_slice(units);
+    let s = unicode_string_to_string(us);
     if s.is_empty() { None } else { Some(s) }
 }
 
@@ -742,20 +650,12 @@ fn resolve_file_handle_name(handle: HANDLE, granted_access: u32) -> Option<Strin
 }
 
 /// Query a raw `SystemExtendedHandleInformation` snapshot buffer.
-fn query_system_handles_raw() -> Result<Vec<u8>, String> {
-    let ntdll_wide = to_wide("ntdll.dll");
-    let ntdll = unsafe { GetModuleHandleW(PCWSTR(ntdll_wide.as_ptr())) }
-        .map_err(|e| format!("failed to load ntdll.dll: {e}"))?;
-    let qsi_ptr =
-        unsafe { GetProcAddress(ntdll, PCSTR(c"NtQuerySystemInformation".as_ptr().cast())) }
-            .ok_or_else(|| "NtQuerySystemInformation not found".to_string())?;
-    let nt_qsi: NtQuerySystemInformationFn = unsafe { std::mem::transmute(qsi_ptr) };
-
-    let mut buf = vec![0u8; 2 * 1024 * 1024];
+fn query_system_handles_raw() -> Result<AlignedBuf, String> {
+    let mut buf = AlignedBuf::new_bytes(2 * 1024 * 1024);
     loop {
         let mut needed = 0u32;
         let status = unsafe {
-            nt_qsi(
+            NtQuerySystemInformation(
                 SYSTEM_EXTENDED_HANDLE_INFORMATION,
                 buf.as_mut_ptr().cast::<c_void>(),
                 buf.len() as u32,
@@ -764,7 +664,7 @@ fn query_system_handles_raw() -> Result<Vec<u8>, String> {
         };
         if status == STATUS_INFO_LENGTH_MISMATCH {
             let next_len = (needed as usize).max(buf.len() * 2) + 65536;
-            buf.resize(next_len, 0);
+            buf.resize_bytes(next_len);
             continue;
         }
         if status < 0 {
@@ -785,13 +685,6 @@ pub struct HandleQueryOptions {
 }
 
 pub fn list_handles(opts: &HandleQueryOptions) -> Result<Vec<HandleInfo>, String> {
-    let ntdll_wide = to_wide("ntdll.dll");
-    let ntdll = unsafe { GetModuleHandleW(PCWSTR(ntdll_wide.as_ptr())) }
-        .map_err(|e| format!("failed to load ntdll.dll: {e}"))?;
-    let qo_ptr = unsafe { GetProcAddress(ntdll, PCSTR(c"NtQueryObject".as_ptr().cast())) }
-        .ok_or_else(|| "NtQueryObject not found".to_string())?;
-    let nt_qo: NtQueryObjectFn = unsafe { std::mem::transmute(qo_ptr) };
-
     let buf = query_system_handles_raw()?;
 
     let proc_names: HashMap<u32, String> = list_process_ids_fast()
@@ -869,7 +762,7 @@ pub fn list_handles(opts: &HandleQueryOptions) -> Result<Vec<HandleInfo>, String
         let obj_type = if let Some(cached) = type_cache.get(&entry.object_type_index) {
             cached.clone()
         } else if let Some(h) = inspect_handle {
-            if let Some(ty) = query_unicode_object_info(nt_qo, h, OBJECT_TYPE_INFORMATION) {
+            if let Some(ty) = query_unicode_object_info(h, OBJECT_TYPE_INFORMATION) {
                 type_cache.insert(entry.object_type_index, ty.clone());
                 ty
             } else {
@@ -894,7 +787,7 @@ pub fn list_handles(opts: &HandleQueryOptions) -> Result<Vec<HandleInfo>, String
                     None
                 }
             }
-            Some(h) => query_unicode_object_info(nt_qo, h, OBJECT_NAME_INFORMATION),
+            Some(h) => query_unicode_object_info(h, OBJECT_NAME_INFORMATION),
             None => None,
         };
         drop(dup_guard);
@@ -1011,16 +904,7 @@ pub fn close_remote_handle(
                 let live_name = if live_type == Some("File") {
                     resolve_file_handle_name(dup_guard.0, granted_access)
                 } else {
-                    let ntdll_wide = to_wide("ntdll.dll");
-                    unsafe { GetModuleHandleW(PCWSTR(ntdll_wide.as_ptr())) }
-                        .ok()
-                        .and_then(|ntdll| unsafe {
-                            GetProcAddress(ntdll, PCSTR(c"NtQueryObject".as_ptr().cast()))
-                        })
-                        .and_then(|p| {
-                            let nt_qo: NtQueryObjectFn = unsafe { std::mem::transmute(p) };
-                            query_unicode_object_info(nt_qo, dup_guard.0, OBJECT_NAME_INFORMATION)
-                        })
+                    query_unicode_object_info(dup_guard.0, OBJECT_NAME_INFORMATION)
                 };
                 if live_name.as_deref() != Some(want_name) {
                     return Err(format!(

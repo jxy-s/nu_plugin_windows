@@ -1,6 +1,250 @@
+use std::ffi::c_void;
+
 use chrono::{DateTime, FixedOffset, Utc};
 use nu_protocol::{LabeledError, Span, Value};
-use windows::Win32::Foundation::{FILETIME, GetLastError, WIN32_ERROR};
+use windows::Win32::Foundation::{
+    CloseHandle, FILETIME, GetLastError, HANDLE, HLOCAL, INVALID_HANDLE_VALUE, LocalFree,
+    WIN32_ERROR,
+};
+
+/// RAII wrapper for Win32 `HANDLE` values closed with `CloseHandle`.
+#[allow(dead_code)]
+pub struct WinHandle(pub HANDLE);
+
+impl Drop for WinHandle {
+    fn drop(&mut self) {
+        if !self.0.is_invalid() && self.0 != INVALID_HANDLE_VALUE {
+            unsafe {
+                let _ = CloseHandle(self.0);
+            }
+        }
+    }
+}
+
+/// RAII wrapper for `LocalAlloc`-allocated pointers freed with `LocalFree`.
+#[allow(dead_code)]
+pub struct LocalGuard(pub *mut c_void);
+
+impl Drop for LocalGuard {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe {
+                let _ = LocalFree(Some(HLOCAL(self.0)));
+            }
+        }
+    }
+}
+
+/// 8-byte-aligned byte buffer backed by `Vec<u64>`, safe for casting to Win32/NT structs.
+#[allow(dead_code)]
+pub struct AlignedBuf {
+    words: Vec<u64>,
+    byte_len: usize,
+}
+
+#[allow(dead_code)]
+impl AlignedBuf {
+    pub fn new_bytes(byte_len: usize) -> Self {
+        Self {
+            words: vec![0u64; byte_len.div_ceil(8)],
+            byte_len,
+        }
+    }
+
+    pub fn resize_bytes(&mut self, byte_len: usize) {
+        self.words.resize(byte_len.div_ceil(8), 0);
+        self.byte_len = byte_len;
+    }
+
+    pub fn len(&self) -> usize {
+        self.byte_len
+    }
+
+    pub fn as_ptr(&self) -> *const u8 {
+        self.words.as_ptr().cast::<u8>()
+    }
+
+    pub fn as_mut_ptr(&mut self) -> *mut u8 {
+        self.words.as_mut_ptr().cast::<u8>()
+    }
+
+    pub fn as_bytes(&self) -> &[u8] {
+        unsafe { std::slice::from_raw_parts(self.as_ptr(), self.byte_len) }
+    }
+
+    pub fn as_bytes_mut(&mut self) -> &mut [u8] {
+        unsafe { std::slice::from_raw_parts_mut(self.as_mut_ptr(), self.byte_len) }
+    }
+}
+
+/// NT `UNICODE_STRING` layout shared across NT syscall wrappers.
+#[repr(C)]
+#[allow(dead_code)]
+pub struct UnicodeString {
+    pub length: u16,
+    pub max_length: u16,
+    pub buffer: *mut u16,
+}
+
+#[allow(dead_code)]
+pub fn unicode_string_to_string(us: &UnicodeString) -> String {
+    if us.buffer.is_null() || us.length < 2 {
+        return String::new();
+    }
+    let units = unsafe { std::slice::from_raw_parts(us.buffer, (us.length / 2) as usize) };
+    from_wide_slice(units)
+}
+
+#[cfg(any(feature = "proc", feature = "winobj", feature = "pipe"))]
+#[repr(C)]
+#[allow(dead_code)]
+pub struct ObjectAttributes {
+    pub length: u32,
+    pub root_directory: HANDLE,
+    pub object_name: *const UnicodeString,
+    pub attributes: u32,
+    pub security_descriptor: *const c_void,
+    pub security_quality_of_service: *const c_void,
+}
+
+#[cfg(any(feature = "proc", feature = "winobj", feature = "pipe"))]
+#[repr(C)]
+#[allow(dead_code)]
+pub struct IoStatusBlock {
+    pub status: isize,
+    pub information: usize,
+}
+
+#[cfg(any(feature = "proc", feature = "winobj", feature = "pipe"))]
+#[link(name = "ntdll")]
+#[allow(dead_code)]
+unsafe extern "system" {
+    pub fn NtQueryObject(
+        handle: HANDLE,
+        object_information_class: u32,
+        object_information: *mut c_void,
+        object_information_length: u32,
+        return_length: *mut u32,
+    ) -> i32;
+
+    pub fn NtQuerySystemInformation(
+        system_information_class: u32,
+        system_information: *mut c_void,
+        system_information_length: u32,
+        return_length: *mut u32,
+    ) -> i32;
+
+    pub fn NtOpenDirectoryObject(
+        directory_handle: *mut HANDLE,
+        desired_access: u32,
+        object_attributes: *const ObjectAttributes,
+    ) -> i32;
+
+    pub fn NtQueryDirectoryObject(
+        directory_handle: HANDLE,
+        buffer: *mut c_void,
+        length: u32,
+        return_single_entry: u8,
+        restart_scan: u8,
+        context: *mut u32,
+        return_length: *mut u32,
+    ) -> i32;
+
+    pub fn NtOpenSymbolicLinkObject(
+        link_handle: *mut HANDLE,
+        desired_access: u32,
+        object_attributes: *const ObjectAttributes,
+    ) -> i32;
+
+    pub fn NtQuerySymbolicLinkObject(
+        link_handle: HANDLE,
+        link_target: *mut UnicodeString,
+        returned_length: *mut u32,
+    ) -> i32;
+
+    pub fn NtQueryDirectoryFile(
+        file_handle: HANDLE,
+        event: HANDLE,
+        apc_routine: *const c_void,
+        apc_context: *const c_void,
+        io_status_block: *mut IoStatusBlock,
+        file_information: *mut c_void,
+        length: u32,
+        file_information_class: u32,
+        return_single_entry: u8,
+        file_name: *const UnicodeString,
+        restart_scan: u8,
+    ) -> i32;
+}
+
+/// Convert a Win32 `PSID` to its `S-1-5-...` string form.
+#[cfg(any(feature = "acl", feature = "proc"))]
+pub fn sid_to_string(sid: windows::Win32::Security::PSID) -> Option<String> {
+    use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
+    use windows::core::PWSTR;
+
+    if sid.is_invalid() {
+        return None;
+    }
+    let mut ptr = PWSTR::null();
+    unsafe {
+        ConvertSidToStringSidW(sid, &mut ptr).ok()?;
+    }
+    let _guard = LocalGuard(ptr.0.cast::<c_void>());
+    unsafe { ptr.to_string().ok() }
+}
+
+/// Resolve a Win32 `PSID` to `DOMAIN\Account` (or `Account` when domain is empty).
+#[cfg(any(feature = "acl", feature = "proc"))]
+pub fn lookup_sid_account(sid: windows::Win32::Security::PSID) -> Option<String> {
+    use windows::Win32::Security::{LookupAccountSidW, SID_NAME_USE};
+    use windows::core::{PCWSTR, PWSTR};
+
+    if sid.is_invalid() {
+        return None;
+    }
+    let mut name_len = 0u32;
+    let mut domain_len = 0u32;
+    let mut use_type = SID_NAME_USE::default();
+
+    let _ = unsafe {
+        LookupAccountSidW(
+            PCWSTR::null(),
+            sid,
+            None,
+            &mut name_len,
+            None,
+            &mut domain_len,
+            &mut use_type,
+        )
+    };
+    if name_len == 0 {
+        return None;
+    }
+
+    let mut name_buf = vec![0u16; name_len as usize];
+    let mut domain_buf = vec![0u16; domain_len.max(1) as usize];
+    unsafe {
+        LookupAccountSidW(
+            PCWSTR::null(),
+            sid,
+            Some(PWSTR(name_buf.as_mut_ptr())),
+            &mut name_len,
+            Some(PWSTR(domain_buf.as_mut_ptr())),
+            &mut domain_len,
+            &mut use_type,
+        )
+        .ok()?;
+    }
+
+    let name = from_wide_slice(&name_buf[..name_len as usize]);
+    let domain = from_wide_slice(&domain_buf[..domain_len as usize]);
+    if domain.is_empty() {
+        Some(name)
+    } else {
+        Some(format!("{domain}\\{name}"))
+    }
+}
 
 /// Seconds between Windows FILETIME epoch (1601-01-01) and Unix epoch (1970-01-01).
 const FILETIME_UNIX_EPOCH_DIFF_SECS: i64 = 11_644_473_600;
@@ -70,21 +314,10 @@ pub fn from_wide_slice(buf: &[u16]) -> String {
 #[cfg(any(feature = "proc", feature = "winobj"))]
 pub fn kernel_object_types() -> &'static std::collections::HashMap<u16, String> {
     use std::collections::HashMap;
-    use std::ffi::c_void;
     use std::sync::OnceLock;
-    use windows::Win32::Foundation::HANDLE;
-    use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
-    use windows::core::{PCSTR, PCWSTR};
 
     static CACHE: OnceLock<HashMap<u16, String>> = OnceLock::new();
     CACHE.get_or_init(|| {
-        #[repr(C)]
-        struct UnicodeString {
-            length: u16,
-            max_length: u16,
-            buffer: *const u16,
-        }
-
         #[repr(C)]
         struct ObjectTypeInformation {
             type_name: UnicodeString,
@@ -112,28 +345,15 @@ pub fn kernel_object_types() -> &'static std::collections::HashMap<u16, String> 
             default_non_paged_pool_charge: u32,
         }
 
-        type NtQueryObjectFn =
-            unsafe extern "system" fn(HANDLE, u32, *mut c_void, u32, *mut u32) -> i32;
         const STATUS_INFO_LENGTH_MISMATCH: i32 = 0xC000_0004u32 as i32;
         const OBJECT_TYPES_INFORMATION: u32 = 3;
 
         let mut map = HashMap::new();
-        let ntdll_wide = to_wide("ntdll.dll");
-        let Ok(ntdll) = (unsafe { GetModuleHandleW(PCWSTR(ntdll_wide.as_ptr())) }) else {
-            return map;
-        };
-        let Some(proc) =
-            (unsafe { GetProcAddress(ntdll, PCSTR(c"NtQueryObject".as_ptr().cast())) })
-        else {
-            return map;
-        };
-        let nt_qo: NtQueryObjectFn = unsafe { std::mem::transmute(proc) };
-
-        let mut buf = vec![0u8; 64 * 1024];
+        let mut buf = AlignedBuf::new_bytes(64 * 1024);
         let mut needed = 0u32;
         loop {
             let status = unsafe {
-                nt_qo(
+                NtQueryObject(
                     HANDLE::default(),
                     OBJECT_TYPES_INFORMATION,
                     buf.as_mut_ptr().cast::<c_void>(),
@@ -142,7 +362,7 @@ pub fn kernel_object_types() -> &'static std::collections::HashMap<u16, String> 
                 )
             };
             if status == STATUS_INFO_LENGTH_MISMATCH {
-                buf.resize((needed as usize).max(buf.len() * 2) + 4096, 0);
+                buf.resize_bytes((needed as usize).max(buf.len() * 2) + 4096);
                 continue;
             }
             if status < 0 {
