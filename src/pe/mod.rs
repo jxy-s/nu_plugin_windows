@@ -531,7 +531,7 @@ impl SimplePluginCommand for PeStrings {
                     LabeledError::new(format!("PE section '{sec_name}' not found"))
                         .with_label("unknown section", span)
                 })?;
-            let start = sec.raw_offset as usize;
+            let start = (sec.raw_offset as usize).min(raw_bytes.len());
             let end = start.saturating_add(sec.raw_size as usize).min(raw_bytes.len());
             (&raw_bytes[start..end], start)
         } else {

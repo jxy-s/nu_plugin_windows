@@ -242,12 +242,6 @@ pub fn list_certs(
         prev = next;
     }
 
-    if !prev.is_null() {
-        unsafe {
-            let _ = CertFreeCertificateContext(Some(prev));
-        }
-    }
-
     Ok(certs)
 }
 

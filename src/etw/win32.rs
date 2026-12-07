@@ -60,6 +60,9 @@ pub fn format_guid(g: &GUID) -> String {
 
 pub fn parse_guid(raw: &str) -> Result<GUID, String> {
     let s = raw.trim().trim_start_matches('{').trim_end_matches('}');
+    if !s.is_ascii() {
+        return Err(format!("invalid GUID '{raw}'"));
+    }
     let parts: Vec<&str> = s.split('-').collect();
     if parts.len() != 5 {
         return Err(format!("invalid GUID '{raw}'"));

@@ -59,10 +59,29 @@ pub struct ExportInfo {
 }
 
 pub fn parse_pe(bytes: &[u8]) -> Result<PeSummary, String> {
-    let file = PeFile::from_bytes(bytes).map_err(|e| format!("invalid PE binary: {e}"))?;
-    match file {
-        Wrap::T32(pe) => Ok(extract_pe32(pe, bytes)),
-        Wrap::T64(pe) => Ok(extract_pe64(pe, bytes)),
+    // pelite assumes 4-byte-aligned input and may panic on malformed/crafted headers in debug builds.
+    let aligned: Vec<u32> = {
+        let words = bytes.len().div_ceil(4);
+        let mut buf = vec![0u32; words];
+        let dst = unsafe {
+            std::slice::from_raw_parts_mut(buf.as_mut_ptr().cast::<u8>(), bytes.len())
+        };
+        dst.copy_from_slice(bytes);
+        buf
+    };
+    let slice = unsafe {
+        std::slice::from_raw_parts(aligned.as_ptr().cast::<u8>(), bytes.len())
+    };
+    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let file = PeFile::from_bytes(slice).map_err(|e| format!("invalid PE binary: {e}"))?;
+        match file {
+            Wrap::T32(pe) => Ok(extract_pe32(pe, slice)),
+            Wrap::T64(pe) => Ok(extract_pe64(pe, slice)),
+        }
+    }));
+    match res {
+        Ok(r) => r,
+        Err(_) => Err("malformed PE binary caused parser abort".into()),
     }
 }
 

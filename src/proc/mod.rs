@@ -394,8 +394,9 @@ impl SimplePluginCommand for ProcHandles {
             resolve_files,
         };
 
-        let handles = list_handles(&opts)
-            .map_err(|c| win32_code_error(c, "failed to enumerate handles", span))?;
+        let handles = list_handles(&opts).map_err(|msg| {
+            LabeledError::new(msg).with_label("handle enumeration failed", span)
+        })?;
 
         let rows: Vec<Value> = handles
             .into_iter()
@@ -482,6 +483,11 @@ impl SimplePluginCommand for ProcCloseHandle {
                 SyntaxShape::OneOf(vec![SyntaxShape::Int, SyntaxShape::String]),
                 "Handle value (int or hex string like '0x1A4').",
             )
+            .switch(
+                "all",
+                "Required when closing multiple piped rows from `proc handles`.",
+                None,
+            )
             .input_output_types(vec![
                 (Type::Nothing, Type::record()),
                 (Type::record(), Type::record()),
@@ -498,6 +504,7 @@ impl SimplePluginCommand for ProcCloseHandle {
         input: &Value,
     ) -> Result<Value, LabeledError> {
         let span = call.head;
+        let allow_multi = call.has_flag("all")?;
 
         if call.nth(0).is_some() {
             let pid = parse_pid_arg(call, span)?;
@@ -506,18 +513,15 @@ impl SimplePluginCommand for ProcCloseHandle {
                     .with_label("provide a handle value (e.g. 0x1A4)", span)
             })?;
             let handle_val = parse_handle_value(&handle_arg)?;
-            close_remote_handle(pid, handle_val).map_err(|c| {
-                win32_code_error(
-                    c,
-                    format!("failed to close handle {handle_val:#X} in PID {pid}"),
-                    span,
-                )
+            close_remote_handle(pid, handle_val, None, None).map_err(|msg| {
+                LabeledError::new(msg).with_label("failed to close handle", span)
             })?;
             return Ok(Value::record(
                 record! {
                     "pid" => Value::int(pid as i64, span),
                     "handle" => Value::string(format!("{handle_val:#X}"), span),
                     "closed" => Value::bool(true, span),
+                    "error" => Value::nothing(span),
                 },
                 span,
             ));
@@ -543,25 +547,44 @@ impl SimplePluginCommand for ProcCloseHandle {
                     .with_label("expected `handle`", rec_val.span())
             })?;
             let handle_num = parse_handle_value(h_val)?;
-            close_remote_handle(pid, handle_num).map_err(|c| {
-                win32_code_error(
-                    c,
-                    format!("failed to close handle {handle_num:#X} in PID {pid}"),
-                    rec_val.span(),
-                )
-            })?;
-            Ok(Value::record(
-                record! {
-                    "pid" => Value::int(pid as i64, span),
-                    "handle" => Value::string(format!("{handle_num:#X}"), span),
-                    "closed" => Value::bool(true, span),
-                },
-                span,
-            ))
+            let expected_obj = rec
+                .get("object")
+                .and_then(|v| parse_handle_value(v).ok());
+            let expected_type = rec
+                .get("type")
+                .and_then(|v| v.as_str().ok());
+
+            match close_remote_handle(pid, handle_num, expected_obj, expected_type) {
+                Ok(()) => Ok(Value::record(
+                    record! {
+                        "pid" => Value::int(pid as i64, span),
+                        "handle" => Value::string(format!("{handle_num:#X}"), span),
+                        "closed" => Value::bool(true, span),
+                        "error" => Value::nothing(span),
+                    },
+                    span,
+                )),
+                Err(msg) => Ok(Value::record(
+                    record! {
+                        "pid" => Value::int(pid as i64, span),
+                        "handle" => Value::string(format!("{handle_num:#X}"), span),
+                        "closed" => Value::bool(false, span),
+                        "error" => Value::string(msg, span),
+                    },
+                    span,
+                )),
+            }
         };
 
         match input {
             Value::List { vals, .. } => {
+                if vals.len() > 1 && !allow_multi {
+                    return Err(LabeledError::new(format!(
+                        "refusing to close {} handles without --all",
+                        vals.len()
+                    ))
+                    .with_label("pass --all to confirm closing multiple handles", span));
+                }
                 let mut results = Vec::with_capacity(vals.len());
                 for item in vals {
                     results.push(close_row(item)?);

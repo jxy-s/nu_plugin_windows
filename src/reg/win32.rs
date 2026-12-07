@@ -58,10 +58,11 @@ pub struct ParsedRegPath {
 }
 
 impl ParsedRegPath {
-    /// Parse paths like `HKLM\SOFTWARE\Microsoft`, `HKCU:/Environment`, or `HKEY_LOCAL_MACHINE`.
+    /// Parse paths like `HKLM\SOFTWARE\Microsoft`, `HKLM:\SOFTWARE`, or `HKEY_LOCAL_MACHINE`.
+    /// Forward slashes are preserved because registry key names can legitimately contain `/`
+    /// (e.g. `Content Type\application/json` or `Ciphers\RC4 128/128`).
     pub fn parse(raw: &str) -> Result<Self, String> {
-        let normalized = raw.trim().replace('/', "\\");
-        let trimmed = normalized.trim_start_matches('\\');
+        let trimmed = raw.trim().trim_start_matches('\\');
         if trimmed.is_empty() {
             return Err("registry path cannot be empty".into());
         }
@@ -694,9 +695,13 @@ mod tests {
         assert_eq!(p.hive_name, "HKLM");
         assert_eq!(p.subkey, r"SOFTWARE\Microsoft");
 
-        let p2 = ParsedRegPath::parse("hkey_current_user:/Environment/").unwrap();
+        let p2 = ParsedRegPath::parse(r"hkey_current_user:\Environment\").unwrap();
         assert_eq!(p2.hive_name, "HKCU");
         assert_eq!(p2.subkey, "Environment");
+
+        let p_slash = ParsedRegPath::parse(r"HKCR\MIME\Database\Content Type\application/json").unwrap();
+        assert_eq!(p_slash.hive_name, "HKCR");
+        assert_eq!(p_slash.subkey, r"MIME\Database\Content Type\application/json");
 
         let p3 = ParsedRegPath::parse("HKCR").unwrap();
         assert_eq!(p3.hive_name, "HKCR");

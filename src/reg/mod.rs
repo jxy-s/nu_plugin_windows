@@ -86,7 +86,7 @@ fn view_from_completion(call: &DynamicCompletionCall) -> RegView {
 
 /// Dynamically complete registry hive and subkey paths for `reg` (and `acl get -t reg`).
 pub fn complete_reg_path(prefix: &str, view: RegView) -> Option<Vec<DynamicSuggestion>> {
-    let normalized = prefix.trim().replace('/', "\\");
+    let normalized = prefix.trim();
     if !normalized.contains('\\') {
         let lower = normalized.to_lowercase();
         let items: Vec<DynamicSuggestion> = ROOT_HIVES
@@ -654,9 +654,10 @@ impl SimplePluginCommand for RegRm {
             .optional(
                 "name",
                 SyntaxShape::String,
-                "Value name to delete (omit to delete the key itself).",
+                "Value name to delete (omit with --key to delete the key itself).",
             )
-            .switch("recursive", "Recursively delete subkeys when deleting a key.", Some('r'))
+            .switch("key", "Confirm deleting the registry key itself when no value name is given.", Some('k'))
+            .switch("recursive", "Recursively delete subkeys when deleting a key (requires --key).", Some('r'))
             .named(
                 "view",
                 SyntaxShape::String,
@@ -678,6 +679,7 @@ impl SimplePluginCommand for RegRm {
         let raw_path: String = call.req(0)?;
         let path_span = call.nth(0).map(|v| v.span()).unwrap_or(span);
         let name_arg: Option<String> = call.opt(1)?;
+        let delete_key_flag = call.has_flag("key")?;
         let recursive = call.has_flag("recursive")?;
         let view = parse_view_flag(call)?;
 
@@ -705,6 +707,14 @@ impl SimplePluginCommand for RegRm {
                 )
             })?;
             return Ok(Value::nothing(span));
+        }
+
+        if !delete_key_flag {
+            return Err(LabeledError::new(format!(
+                "refusing to delete registry key '{}' without --key (-k)",
+                parsed.display_path()
+            ))
+            .with_label("pass a value name or --key (-k) to delete the key", path_span));
         }
 
         delete_key(&parsed, recursive, view).map_err(|code| {
@@ -982,7 +992,7 @@ mod tests {
         let mut test = PluginTest::new("windows", WindowsPlugin.into()).unwrap();
 
         // Ensure clean slate
-        let _ = test.eval(&format!(r"reg rm -r {key_path}"));
+        let _ = test.eval(&format!(r"reg rm -k -r {key_path}"));
 
         test.eval(&format!(r#"reg set {key_path} StrVal "hello""#))
             .unwrap();
@@ -1012,9 +1022,12 @@ mod tests {
             .unwrap();
         assert_eq!(found.as_list().unwrap().len(), 1);
 
+        // Deleting a key without --key must fail safely.
+        assert!(test.eval(&format!(r"reg rm {key_path}")).is_err());
+
         test.eval(&format!(r"reg rm {key_path} StrVal")).unwrap();
         assert!(test.eval(&format!(r"reg get {key_path} StrVal")).is_err());
 
-        test.eval(&format!(r"reg rm -r {key_path}")).unwrap();
+        test.eval(&format!(r"reg rm -k -r {key_path}")).unwrap();
     }
 }
