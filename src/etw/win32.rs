@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use nu_protocol::{Record, Signals, Span, Value, record};
 use windows::Win32::Foundation::{
@@ -641,6 +641,7 @@ pub struct TraceOptions {
     pub session_name: Option<String>,
     pub replace_session: bool,
     pub limit: Option<usize>,
+    pub duration: Option<Duration>,
     pub raw_only: bool,
     pub span: Span,
 }
@@ -653,6 +654,7 @@ pub struct EtwTraceIter {
     stop: Arc<AtomicBool>,
     rx: Receiver<Value>,
     remaining: Option<usize>,
+    deadline: Option<Instant>,
     worker: Option<JoinHandle<()>>,
     signals: Signals,
     _parent_exit: ParentExitGuard,
@@ -825,6 +827,7 @@ impl EtwTraceIter {
             stop,
             rx,
             remaining: opts.limit,
+            deadline: opts.duration.map(|d| Instant::now() + d),
             worker: Some(worker),
             signals,
             _parent_exit: parent_exit,
@@ -889,7 +892,15 @@ impl Iterator for EtwTraceIter {
             if self.signals.interrupted() {
                 return None;
             }
-            match self.rx.recv_timeout(Duration::from_millis(200)) {
+            let mut wait = Duration::from_millis(200);
+            if let Some(deadline) = self.deadline {
+                let left = deadline.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    return None;
+                }
+                wait = wait.min(left);
+            }
+            match self.rx.recv_timeout(wait) {
                 Ok(val) => {
                     if let Some(rem) = self.remaining.as_mut() {
                         *rem = rem.saturating_sub(1);

@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use nu_protocol::{Signals, Span, Value};
 use windows::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_NO_MORE_ITEMS, WAIT_OBJECT_0};
@@ -349,6 +350,7 @@ pub struct EvtTailIter {
     publishers: PublisherCache,
     include_message: bool,
     include_xml: bool,
+    deadline: Option<Instant>,
     span: Span,
     signals: Signals,
 }
@@ -359,6 +361,7 @@ impl EvtTailIter {
         xpath: &str,
         include_message: bool,
         include_xml: bool,
+        duration: Option<Duration>,
         span: Span,
         signals: Signals,
     ) -> Result<Self> {
@@ -388,6 +391,7 @@ impl EvtTailIter {
             publishers: PublisherCache::new(),
             include_message,
             include_xml,
+            deadline: duration.map(|d| Instant::now() + d),
             span,
             signals,
         })
@@ -419,6 +423,14 @@ impl Iterator for EvtTailIter {
             if self.signals.interrupted() {
                 return None;
             }
+            let mut wait_ms = 250;
+            if let Some(deadline) = self.deadline {
+                let left = deadline.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    return None;
+                }
+                wait_ms = wait_ms.min(left.as_millis().max(1) as u32);
+            }
 
             if let Some(event) = self.pending.next() {
                 let Some(xml) = render_event_xml(event.0) else {
@@ -446,7 +458,7 @@ impl Iterator for EvtTailIter {
             // Reset and wait in 250ms slices so Ctrl-C / pipeline drop terminates promptly.
             unsafe {
                 let _ = ResetEvent(self.signal_event.0);
-                let wait = WaitForSingleObject(self.signal_event.0, 250);
+                let wait = WaitForSingleObject(self.signal_event.0, wait_ms);
                 if wait == WAIT_OBJECT_0 {
                     let _ = self.fetch_batch();
                 }

@@ -15,7 +15,7 @@ use nu_protocol::{
 
 use crate::WindowsPlugin;
 use crate::complete::{positional_prefix, quote_if_needed, static_suggestions, suggestion};
-use crate::win_util::win32_error;
+use crate::win_util::{duration_flag, win32_error};
 
 use win32::{EvtQueryIter, EvtTailIter, QueryOptions, TempEvtxFile, list_channels};
 use xml::parse_level_str;
@@ -336,7 +336,7 @@ impl PluginCommand for EvtxTail {
     }
 
     fn extra_description(&self) -> &str {
-        "Prefer --limit N over `| first N` for bounded captures: Nushell plugin streams only notice downstream drop after the next event arrives, whereas --limit stops the subscription immediately."
+        "Prefer --limit N or --duration over `| first N` for bounded captures: Nushell plugin streams only notice downstream drop after the next event arrives, whereas --limit and --duration stop the subscription on time."
     }
 
     fn signature(&self) -> Signature {
@@ -365,6 +365,18 @@ impl PluginCommand for EvtxTail {
                 "Filter by Provider name.",
                 None,
             )
+            .named(
+                "limit",
+                SyntaxShape::Int,
+                "Stop after receiving N events.",
+                Some('n'),
+            )
+            .named(
+                "duration",
+                SyntaxShape::Duration,
+                "Stop after tailing for this long (e.g. 30sec).",
+                Some('d'),
+            )
             .switch("no-message", "Skip EvtFormatMessage rendering.", None)
             .switch("raw-xml", "Include the raw event XML string column.", None)
             .input_output_type(Type::Nothing, Type::table())
@@ -384,6 +396,15 @@ impl PluginCommand for EvtxTail {
         let xpath = build_xpath(call, span)?;
         let include_message = !call.has_flag("no-message")?;
         let include_xml = call.has_flag("raw-xml")?;
+        let limit: Option<usize> = match call.get_flag::<i64>("limit")? {
+            Some(n) if n >= 0 => Some(n as usize),
+            Some(_) => {
+                return Err(LabeledError::new("--limit must be non-negative")
+                    .with_label("invalid limit", span));
+            }
+            None => None,
+        };
+        let duration = duration_flag(call)?;
 
         let signals = engine.signals().clone();
         let iter = EvtTailIter::open(
@@ -391,6 +412,7 @@ impl PluginCommand for EvtxTail {
             &xpath,
             include_message,
             include_xml,
+            duration,
             span,
             signals.clone(),
         )
@@ -402,10 +424,12 @@ impl PluginCommand for EvtxTail {
             )
         })?;
 
-        Ok(PipelineData::ListStream(
-            ListStream::new(iter, span, signals),
-            None,
-        ))
+        // `take` never polls past the Nth event, so the subscription closes as soon as it arrives.
+        let stream = match limit {
+            Some(n) => ListStream::new(iter.take(n), span, signals),
+            None => ListStream::new(iter, span, signals),
+        };
+        Ok(PipelineData::ListStream(stream, None))
     }
 
     fn get_dynamic_completion(
@@ -527,6 +551,40 @@ mod tests {
             .unwrap();
         let list = val.as_list().unwrap();
         assert!(list.iter().any(|v| v.as_str() == Ok("System")));
+    }
+
+    #[test]
+    fn evtx_tail_limit_ends_the_stream() {
+        let mut test = PluginTest::new("windows", WindowsPlugin.into()).unwrap();
+        let val = test
+            .eval("evtx tail Application --limit 0")
+            .unwrap()
+            .into_value(nu_protocol::Span::test_data())
+            .unwrap();
+        assert!(val.as_list().unwrap().is_empty());
+    }
+
+    #[test]
+    fn evtx_tail_duration_ends_an_idle_stream() {
+        let mut test = PluginTest::new("windows", WindowsPlugin.into()).unwrap();
+        let started = std::time::Instant::now();
+        let val = test
+            .eval("evtx tail Application --duration 300ms")
+            .unwrap()
+            .into_value(nu_protocol::Span::test_data())
+            .unwrap();
+        assert!(val.as_list().is_ok());
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed >= std::time::Duration::from_millis(300),
+            "ended early after {elapsed:?}"
+        );
+        assert!(
+            elapsed < std::time::Duration::from_secs(5),
+            "did not end on time: {elapsed:?}"
+        );
+
+        assert!(test.eval("evtx tail Application --duration -1sec").is_err());
     }
 
     #[test]

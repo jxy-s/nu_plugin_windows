@@ -13,7 +13,7 @@ use nu_protocol::{
 
 use crate::WindowsPlugin;
 use crate::complete::{positional_prefix, quote_if_needed, static_suggestions, suggestion};
-use crate::win_util::win32_code_error;
+use crate::win_util::{duration_flag, win32_code_error};
 
 use win32::{
     EtwTraceIter, TraceOptions, list_providers, list_sessions, parse_level, resolve_provider,
@@ -213,7 +213,7 @@ impl PluginCommand for EtwTrace {
     }
 
     fn extra_description(&self) -> &str {
-        "Prefer --limit N over `| first N` for bounded captures: Nushell plugin streams only notice downstream drop after the next event arrives, whereas --limit stops and tears down the ETW session immediately."
+        "Prefer --limit N or --duration over `| first N` for bounded captures: Nushell plugin streams only notice downstream drop after the next event arrives, whereas --limit and --duration stop and tear down the ETW session on time."
     }
 
     fn signature(&self) -> Signature {
@@ -244,6 +244,12 @@ impl PluginCommand for EtwTrace {
             )
             .switch("replace", "Stop any existing session with the same --session name first.", None)
             .named("limit", SyntaxShape::Int, "Stop cleanly after receiving N events.", Some('n'))
+            .named(
+                "duration",
+                SyntaxShape::Duration,
+                "Stop cleanly after tracing for this long (e.g. 30sec).",
+                Some('d'),
+            )
             .switch("raw", "Skip TDH property decoding for raw throughput.", None)
             .input_output_type(Type::Nothing, Type::table())
             .category(Category::System)
@@ -301,6 +307,7 @@ impl PluginCommand for EtwTrace {
             None => None,
         };
         let raw_only = call.has_flag("raw")?;
+        let duration = duration_flag(call)?;
 
         let signals = engine.signals().clone();
         let opts = TraceOptions {
@@ -312,6 +319,7 @@ impl PluginCommand for EtwTrace {
             session_name,
             replace_session,
             limit,
+            duration,
             raw_only,
             span,
         };

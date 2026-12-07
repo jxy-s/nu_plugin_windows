@@ -274,6 +274,22 @@ pub fn exit_when_parent_exits() {
         });
 }
 
+/// Reads the optional `--duration` flag of a streaming command.
+#[cfg(any(feature = "etw", feature = "evtx"))]
+pub fn duration_flag(
+    call: &nu_plugin::EvaluatedCall,
+) -> Result<Option<std::time::Duration>, LabeledError> {
+    let Some(value) = call.get_flag_value("duration") else {
+        return Ok(None);
+    };
+    let nanos = value.as_duration()?;
+    let nanos = u64::try_from(nanos).map_err(|_| {
+        LabeledError::new("--duration must be non-negative")
+            .with_label("invalid duration", value.span())
+    })?;
+    Ok(Some(std::time::Duration::from_nanos(nanos)))
+}
+
 /// Convert a Win32 `PSID` to its `S-1-5-...` string form.
 #[cfg(any(feature = "acl", feature = "proc"))]
 pub fn sid_to_string(sid: windows::Win32::Security::PSID) -> Option<String> {
