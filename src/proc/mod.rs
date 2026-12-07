@@ -301,7 +301,7 @@ impl SimplePluginCommand for ProcModules {
                 Value::record(
                     record! {
                         "name" => Value::string(m.name, span),
-                        "base" => Value::string(format!("{:#018X}", m.base), span),
+                        "base" => Value::int(m.base as i64, span),
                         "size" => Value::filesize(m.size as i64, span),
                         "path" => Value::string(m.path, span),
                     },
@@ -410,10 +410,10 @@ impl SimplePluginCommand for ProcHandles {
                     record! {
                         "pid" => Value::int(h.pid as i64, span),
                         "process" => Value::string(h.process, span),
-                        "handle" => Value::string(format!("{:#X}", h.handle), span),
+                        "handle" => Value::int(h.handle as i64, span),
                         "type" => Value::string(h.obj_type, span),
-                        "access" => Value::string(format!("{:#010X}", h.access), span),
-                        "object" => Value::string(format!("{:#018X}", h.object), span),
+                        "access" => Value::int(h.access as i64, span),
+                        "object" => Value::int(h.object as i64, span),
                         "name" => opt_string(h.name, span),
                     },
                     span,
@@ -449,7 +449,7 @@ struct ProcCloseHandle;
 fn parse_handle_value(val: &Value) -> Result<u64, LabeledError> {
     let span = val.span();
     match val {
-        Value::Int { val: n, .. } if *n >= 0 => Ok(*n as u64),
+        Value::Int { val: n, .. } => Ok(*n as u64),
         Value::String { val: s, .. } => {
             let trimmed = s.trim();
             if let Some(hex) = trimmed
@@ -529,7 +529,7 @@ impl SimplePluginCommand for ProcCloseHandle {
             return Ok(Value::record(
                 record! {
                     "pid" => Value::int(pid as i64, span),
-                    "handle" => Value::string(format!("{handle_val:#X}"), span),
+                    "handle" => Value::int(handle_val as i64, span),
                     "closed" => Value::bool(true, span),
                     "error" => Value::nothing(span),
                 },
@@ -566,7 +566,7 @@ impl SimplePluginCommand for ProcCloseHandle {
                 Ok(()) => Ok(Value::record(
                     record! {
                         "pid" => Value::int(pid as i64, span),
-                        "handle" => Value::string(format!("{handle_num:#X}"), span),
+                        "handle" => Value::int(handle_num as i64, span),
                         "closed" => Value::bool(true, span),
                         "error" => Value::nothing(span),
                     },
@@ -575,7 +575,7 @@ impl SimplePluginCommand for ProcCloseHandle {
                 Err(msg) => Ok(Value::record(
                     record! {
                         "pid" => Value::int(pid as i64, span),
-                        "handle" => Value::string(format!("{handle_num:#X}"), span),
+                        "handle" => Value::int(handle_num as i64, span),
                         "closed" => Value::bool(false, span),
                         "error" => Value::string(msg, span),
                     },

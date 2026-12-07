@@ -451,7 +451,7 @@ impl AclInfo {
                         "type" => Value::string(a.ace_type, span),
                         "account" => Value::string(a.account.clone(), span),
                         "sid" => Value::string(a.sid.clone(), span),
-                        "mask" => Value::string(format!("{:#010X}", a.mask), span),
+                        "mask" => Value::int(a.mask as i64, span),
                         "rights" => Value::list(rights, span),
                         "inherited" => Value::bool(a.inherited, span),
                         "inheritance" => Value::list(inh, span),
