@@ -6,8 +6,8 @@ use windows::Win32::Foundation::{
 };
 use windows::Win32::Security::Authorization::{
     ConvertSecurityDescriptorToStringSecurityDescriptorW, ConvertSidToStringSidW,
-    GetNamedSecurityInfoW, SDDL_REVISION_1, SE_FILE_OBJECT, SE_OBJECT_TYPE, SE_REGISTRY_KEY,
-    SE_SERVICE,
+    GetNamedSecurityInfoW, GetSecurityInfo, SDDL_REVISION_1, SE_FILE_OBJECT, SE_OBJECT_TYPE,
+    SE_REGISTRY_KEY, SE_SERVICE,
 };
 use windows::Win32::Security::{
     ACCESS_ALLOWED_ACE, ACCESS_DENIED_ACE, ACE_HEADER, ACL, ACL_SIZE_INFORMATION,
@@ -19,6 +19,10 @@ use windows::Win32::Security::{
 };
 use windows::Win32::Storage::FileSystem::{
     FindClose, FindFirstStreamW, FindNextStreamW, FindStreamInfoStandard, WIN32_FIND_STREAM_DATA,
+};
+use windows::Win32::System::Registry::{
+    HKEY, HKEY_CLASSES_ROOT, HKEY_CURRENT_CONFIG, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE,
+    HKEY_USERS, REG_SAM_FLAGS, RegCloseKey, RegOpenKeyExW,
 };
 use windows::core::{PCWSTR, PWSTR};
 
@@ -265,24 +269,94 @@ fn decode_inheritance(flags: u8) -> Vec<&'static str> {
     out
 }
 
+struct RegHandleGuard(HKEY);
+
+impl Drop for RegHandleGuard {
+    fn drop(&mut self) {
+        if !self.0.is_invalid() {
+            unsafe {
+                let _ = RegCloseKey(self.0);
+            }
+        }
+    }
+}
+
+fn parse_reg_hive_and_subkey(target: &str) -> Option<(HKEY, &str)> {
+    let trimmed = target.trim().trim_start_matches('\\');
+    let (head, rest) = match trimmed.split_once('\\') {
+        Some((h, r)) => (h, r),
+        None => (trimmed, ""),
+    };
+    let hive = match head.trim_end_matches(':').to_ascii_uppercase().as_str() {
+        "HKLM" | "HKEY_LOCAL_MACHINE" | "MACHINE" => HKEY_LOCAL_MACHINE,
+        "HKCU" | "HKEY_CURRENT_USER" | "CURRENT_USER" => HKEY_CURRENT_USER,
+        "HKCR" | "HKEY_CLASSES_ROOT" | "CLASSES_ROOT" => HKEY_CLASSES_ROOT,
+        "HKU" | "HKEY_USERS" | "USERS" => HKEY_USERS,
+        "HKCC" | "HKEY_CURRENT_CONFIG" | "CURRENT_CONFIG" => HKEY_CURRENT_CONFIG,
+        _ => return None,
+    };
+    Some((hive, rest))
+}
+
 pub fn get_acl(target: &str, kind: ObjectKind) -> Result<AclInfo, WIN32_ERROR> {
-    let wide = to_wide(target);
     let mut owner_sid = PSID::default();
     let mut group_sid = PSID::default();
     let mut dacl: *mut ACL = std::ptr::null_mut();
     let mut sd = PSECURITY_DESCRIPTOR::default();
 
-    let status = unsafe {
-        GetNamedSecurityInfoW(
-            PCWSTR(wide.as_ptr()),
-            kind.to_raw(),
-            OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
-            Some(&mut owner_sid),
-            Some(&mut group_sid),
-            Some(&mut dacl),
-            None,
-            &mut sd,
-        )
+    let sec_info =
+        OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION;
+
+    let status = if matches!(kind, ObjectKind::Registry)
+        && let Some((root, subkey)) = parse_reg_hive_and_subkey(target)
+    {
+        let subkey_wide = to_wide(subkey);
+        let subkey_ptr = if subkey.is_empty() {
+            PCWSTR::null()
+        } else {
+            PCWSTR(subkey_wide.as_ptr())
+        };
+        let mut hkey = HKEY::default();
+        const READ_CONTROL_ACCESS: u32 = 0x0002_0000;
+        let open_status = unsafe {
+            RegOpenKeyExW(
+                root,
+                subkey_ptr,
+                Some(0),
+                REG_SAM_FLAGS(READ_CONTROL_ACCESS),
+                &mut hkey,
+            )
+        };
+        if open_status != ERROR_SUCCESS {
+            return Err(open_status);
+        }
+        let _reg_guard = RegHandleGuard(hkey);
+        unsafe {
+            GetSecurityInfo(
+                HANDLE(hkey.0),
+                SE_REGISTRY_KEY,
+                sec_info,
+                Some(&mut owner_sid),
+                Some(&mut group_sid),
+                Some(&mut dacl),
+                None,
+                Some(&mut sd),
+            )
+        }
+    } else {
+        let wide = to_wide(target);
+        unsafe {
+            GetNamedSecurityInfoW(
+                PCWSTR(wide.as_ptr()),
+                kind.to_raw(),
+                sec_info,
+                Some(&mut owner_sid),
+                Some(&mut group_sid),
+                Some(&mut dacl),
+                None,
+                &mut sd,
+            )
+        }
     };
     if status != ERROR_SUCCESS {
         return Err(status);
