@@ -25,13 +25,16 @@ cargo build --release --no-default-features --features reg,winerr,pe
 | `svc` | `svc ls`, `svc get`, `svc start`, `svc stop`, `svc restart` | Windows Services and drivers via SCM |
 | `winerr` | `winerr` | Decode Win32, HRESULT, and NTSTATUS codes (`FormatMessageW`) |
 | `evtx` | `evtx channels`, `evtx query`, `evtx tail`, `from evtx` | Live/offline Event Logs (`open foo.evtx` auto-dispatches) |
-| `pe` | `from pe`, `pe headers`, `pe sections`, `pe imports`, `pe exports`, `pe sig` | PE32/PE32+ inspection, PDB info, entropy, Authenticode |
+| `pe` | `from pe`, `pe headers`, `pe sections`, `pe imports`, `pe exports`, `pe sig`, `pe strings` | PE32/PE32+ inspection, PDB info, entropy, Authenticode, strings |
 | `wmi` | `wmi query`, `wmi get`, `wmi classes` | WMI/CIM queries with native Nushell types |
 | `acl` | `acl get`, `acl ads`, `acl enrich` | Security descriptors/SDDL, NTFS ADS, `ls \| acl enrich` |
-| `clip` | `clip`, `clip get`, `clip set`, `clip formats`, `clip clear` | Unicode text, `CF_HDROP` file drops, tee-style piping |
+| `clip` | `clip`, `clip get`, `clip set`, `clip formats`, `clip clear` | Unicode text, `CF_HDROP` file drops, tee-style piping (`-f md\|json\|...`) |
 | `cert` | `cert ls`, `cert get`, `cert stores` | Windows Certificate Stores (`cu` / `lm`) |
 | `etw` | `etw providers`, `etw sessions`, `etw trace` | ETW provider/session listing and live TDH event streaming |
-| `proc` | `proc ls`, `proc tokens`, `proc modules`, `proc handles`, `proc enrich` | Process tokens, integrity, DLLs, handles, `ps \| proc enrich` |
+| `proc` | `proc ls`, `proc tokens`, `proc modules`, `proc handles`, `proc close-handle`, `proc enrich` | Process tokens, integrity, DLLs, system-wide handles, `ps \| proc enrich` |
+| `pipe` | `pipelist` | Active `\\.\pipe\*` named pipes with instance counts |
+| `winobj` | `winobj` | Browse NT Object Manager namespace and symlink targets |
+| `net` | `net connections` | Active TCP/UDP sockets mapped to owning PID and process |
 
 ## Examples
 
