@@ -3,13 +3,26 @@ mod parse;
 
 use std::path::{Path, PathBuf};
 
-use nu_plugin::{EngineInterface, EvaluatedCall, PluginCommand, SimplePluginCommand};
-use nu_protocol::{Category, LabeledError, PipelineData, Signature, Span, SyntaxShape, Type, Value};
+use nu_plugin::{
+    DynamicCompletionCall, EngineInterface, EvaluatedCall, PluginCommand, SimplePluginCommand,
+};
+use nu_protocol::engine::{ArgType, ExperimentalMarker};
+use nu_protocol::{
+    Category, DynamicSuggestion, LabeledError, PipelineData, Signature, Span, SyntaxShape, Type,
+    Value, record,
+};
 
 use crate::WindowsPlugin;
+use crate::complete::static_suggestions;
 
 use authenticode::verify_authenticode;
 use parse::{PeSummary, parse_pe};
+
+const STRING_ENCODINGS: &[(&str, &str)] = &[
+    ("both", "Scan both ASCII and UTF-16LE strings (default)"),
+    ("ascii", "Scan printable ASCII strings only"),
+    ("utf16", "Scan printable UTF-16LE strings only"),
+];
 
 pub fn commands() -> Vec<Box<dyn PluginCommand<Plugin = WindowsPlugin>>> {
     vec![
@@ -19,6 +32,7 @@ pub fn commands() -> Vec<Box<dyn PluginCommand<Plugin = WindowsPlugin>>> {
         Box::new(PeImports),
         Box::new(PeExports),
         Box::new(PeSig),
+        Box::new(PeStrings),
     ]
 }
 
@@ -320,6 +334,243 @@ impl SimplePluginCommand for PeSig {
     }
 }
 
+// ---------------------------------------------------------------------------
+// pe strings
+// ---------------------------------------------------------------------------
+
+struct PeStrings;
+
+#[derive(Debug, Clone, Copy)]
+enum StringEncoding {
+    Both,
+    Ascii,
+    Utf16,
+}
+
+impl StringEncoding {
+    fn parse(s: &str) -> Result<Self, String> {
+        match s.to_ascii_lowercase().as_str() {
+            "both" | "all" => Ok(Self::Both),
+            "ascii" | "utf8" => Ok(Self::Ascii),
+            "utf16" | "utf16le" | "wide" | "unicode" => Ok(Self::Utf16),
+            other => Err(format!(
+                "invalid --encoding '{other}'; expected 'both', 'ascii', or 'utf16'"
+            )),
+        }
+    }
+}
+
+fn is_printable_ascii(b: u8) -> bool {
+    (0x20..=0x7E).contains(&b) || b == b'\t'
+}
+
+fn extract_strings(
+    bytes: &[u8],
+    base_offset: usize,
+    min_len: usize,
+    encoding: StringEncoding,
+) -> Vec<(usize, &'static str, String)> {
+    let mut out = Vec::new();
+
+    if matches!(encoding, StringEncoding::Both | StringEncoding::Ascii) {
+        let mut start = None;
+        for (i, &b) in bytes.iter().enumerate() {
+            if is_printable_ascii(b) {
+                if start.is_none() {
+                    start = Some(i);
+                }
+            } else if let Some(s) = start.take() {
+                if i - s >= min_len {
+                    let text = String::from_utf8_lossy(&bytes[s..i]).into_owned();
+                    out.push((base_offset + s, "ascii", text));
+                }
+            }
+        }
+        if let Some(s) = start {
+            if bytes.len() - s >= min_len {
+                let text = String::from_utf8_lossy(&bytes[s..]).into_owned();
+                out.push((base_offset + s, "ascii", text));
+            }
+        }
+    }
+
+    if matches!(encoding, StringEncoding::Both | StringEncoding::Utf16) {
+        for parity in 0..2 {
+            let mut i = parity;
+            let mut start: Option<usize> = None;
+            let mut cur = String::new();
+            while i + 1 < bytes.len() {
+                let lo = bytes[i];
+                let hi = bytes[i + 1];
+                if hi == 0 && is_printable_ascii(lo) {
+                    if start.is_none() {
+                        start = Some(i);
+                    }
+                    cur.push(lo as char);
+                } else {
+                    if let Some(s) = start.take() {
+                        if cur.len() >= min_len {
+                            out.push((base_offset + s, "utf16", std::mem::take(&mut cur)));
+                        } else {
+                            cur.clear();
+                        }
+                    }
+                }
+                i += 2;
+            }
+            if let Some(s) = start {
+                if cur.len() >= min_len {
+                    out.push((base_offset + s, "utf16", cur));
+                }
+            }
+        }
+    }
+
+    out.sort_unstable_by_key(|(off, _, _)| *off);
+    out
+}
+
+impl SimplePluginCommand for PeStrings {
+    type Plugin = WindowsPlugin;
+
+    fn name(&self) -> &str {
+        "pe strings"
+    }
+
+    fn description(&self) -> &str {
+        "Extract printable ASCII and UTF-16LE strings from a binary file or piped bytes."
+    }
+
+    fn signature(&self) -> Signature {
+        Signature::build(SimplePluginCommand::name(self))
+            .optional("path", SyntaxShape::Filepath, "Path to binary (or pipe binary data).")
+            .named("min", SyntaxShape::Int, "Minimum string length in characters (default: 5).", Some('m'))
+            .named(
+                "encoding",
+                SyntaxShape::String,
+                "Encoding to scan: 'both' (default), 'ascii', or 'utf16'.",
+                Some('e'),
+            )
+            .named(
+                "section",
+                SyntaxShape::String,
+                "Restrict scan to a specific PE section name (e.g. .rdata).",
+                Some('s'),
+            )
+            .input_output_types(vec![
+                (Type::Nothing, Type::table()),
+                (Type::Binary, Type::table()),
+            ])
+            .category(Category::System)
+    }
+
+    fn run(
+        &self,
+        _plugin: &WindowsPlugin,
+        engine: &EngineInterface,
+        call: &EvaluatedCall,
+        input: &Value,
+    ) -> Result<Value, LabeledError> {
+        let span = call.head;
+        let min_len: usize = match call.get_flag::<i64>("min")? {
+            Some(n) if n >= 1 => n as usize,
+            Some(_) => {
+                return Err(LabeledError::new("--min must be at least 1")
+                    .with_label("invalid minimum length", span));
+            }
+            None => 5,
+        };
+
+        let encoding = match call.get_flag_value("encoding") {
+            Some(val) => {
+                let fspan = val.span();
+                let s = val.coerce_into_string().map_err(|_| {
+                    LabeledError::new("invalid --encoding flag")
+                        .with_label("expected 'both', 'ascii', or 'utf16'", fspan)
+                })?;
+                StringEncoding::parse(&s)
+                    .map_err(|msg| LabeledError::new(msg).with_label("invalid encoding", fspan))?
+            }
+            None => StringEncoding::Both,
+        };
+
+        let section_filter: Option<String> = call.get_flag("section")?;
+
+        let raw_bytes: Vec<u8> = if let Some(raw_path) = call.opt::<String>(0)? {
+            let path_span = call.nth(0).map(|v| v.span()).unwrap_or(span);
+            let full = resolve_path(engine, &raw_path, path_span)?;
+            std::fs::read(&full).map_err(|e| {
+                LabeledError::new(format!("failed to read '{}': {e}", full.display()))
+                    .with_label("file read failed", path_span)
+            })?
+        } else {
+            match input {
+                Value::Binary { val, .. } => val.to_vec(),
+                Value::Nothing { .. } => {
+                    return Err(LabeledError::new("missing file path or binary input")
+                        .with_label("pass a file path or pipe binary data", span));
+                }
+                other => {
+                    return Err(LabeledError::new(format!(
+                        "expected binary input, got {}",
+                        other.get_type()
+                    ))
+                    .with_label("expected binary data", input.span()));
+                }
+            }
+        };
+
+        let (slice, base_offset): (&[u8], usize) = if let Some(sec_name) = section_filter {
+            let summary = parse_pe(&raw_bytes)
+                .map_err(|msg| LabeledError::new(msg).with_label("PE parse error", span))?;
+            let sec = summary
+                .sections
+                .iter()
+                .find(|s| s.name.eq_ignore_ascii_case(&sec_name))
+                .ok_or_else(|| {
+                    LabeledError::new(format!("PE section '{sec_name}' not found"))
+                        .with_label("unknown section", span)
+                })?;
+            let start = sec.raw_offset as usize;
+            let end = start.saturating_add(sec.raw_size as usize).min(raw_bytes.len());
+            (&raw_bytes[start..end], start)
+        } else {
+            (&raw_bytes, 0)
+        };
+
+        let found = extract_strings(slice, base_offset, min_len, encoding);
+        let rows: Vec<Value> = found
+            .into_iter()
+            .map(|(off, enc, text)| {
+                Value::record(
+                    record! {
+                        "offset" => Value::string(format!("{off:#010X}"), span),
+                        "encoding" => Value::string(enc, span),
+                        "value" => Value::string(text, span),
+                    },
+                    span,
+                )
+            })
+            .collect();
+
+        Ok(Value::list(rows, span))
+    }
+
+    fn get_dynamic_completion(
+        &self,
+        _plugin: &WindowsPlugin,
+        _engine: &EngineInterface,
+        _call: DynamicCompletionCall,
+        arg_type: ArgType,
+        _experimental: ExperimentalMarker,
+    ) -> Option<Vec<DynamicSuggestion>> {
+        match arg_type {
+            ArgType::Flag(f) if f == "encoding" => static_suggestions(STRING_ENCODINGS),
+            _ => None,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use nu_plugin_test_support::PluginTest;
@@ -361,5 +612,12 @@ mod tests {
             .unwrap();
         let sig_rec = sig.as_record().unwrap();
         assert!(sig_rec.get("valid").unwrap().as_bool().unwrap());
+
+        let strs = test
+            .eval(r"pe strings C:\Windows\System32\ntdll.dll -s .rdata -m 12")
+            .unwrap()
+            .into_value(nu_protocol::Span::test_data())
+            .unwrap();
+        assert!(!strs.as_list().unwrap().is_empty());
     }
 }
