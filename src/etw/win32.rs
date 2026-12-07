@@ -136,7 +136,7 @@ pub fn list_providers() -> Result<Vec<ProviderInfo>, WIN32_ERROR> {
         });
     }
 
-    providers.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    providers.sort_by_key(|a| a.name.to_lowercase());
     Ok(providers)
 }
 
@@ -228,7 +228,7 @@ pub fn list_sessions() -> Result<Vec<SessionInfo>, WIN32_ERROR> {
         });
     }
 
-    sessions.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    sessions.sort_by_key(|a| a.name.to_lowercase());
     Ok(sessions)
 }
 
@@ -297,11 +297,10 @@ unsafe extern "system" fn event_record_callback(record: *mut EVENT_RECORD) {
     }
 
     let event_id = rec.EventHeader.EventDescriptor.Id;
-    if let Some(want_id) = ctx.event_id_filter {
-        if event_id != want_id {
+    if let Some(want_id) = ctx.event_id_filter
+        && event_id != want_id {
             return;
         }
-    }
 
     let val = decode_event_record(rec, &ctx.provider_name, ctx.raw_only, ctx.span);
     // Non-blocking send prevents stalling the ETW consumer thread if downstream pauses.
@@ -935,11 +934,10 @@ impl Iterator for EtwTraceIter {
     type Item = Value;
 
     fn next(&mut self) -> Option<Self::Item> {
-        if let Some(rem) = self.remaining {
-            if rem == 0 {
+        if let Some(rem) = self.remaining
+            && rem == 0 {
                 return None;
             }
-        }
         loop {
             if self.signals.interrupted() {
                 return None;
@@ -982,7 +980,7 @@ mod tests {
     fn tdh_scalar_type_conversion() {
         let span = Span::test_data();
         assert_eq!(tdh_string_to_nu_value(8, "42", span).as_int().unwrap(), 42);
-        assert_eq!(tdh_string_to_nu_value(13, "true", span).as_bool().unwrap(), true);
+        assert!(tdh_string_to_nu_value(13, "true", span).as_bool().unwrap());
         assert_eq!(tdh_string_to_nu_value(1, "hello", span).as_str().unwrap(), "hello");
     }
 }

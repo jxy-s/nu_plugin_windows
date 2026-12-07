@@ -3,7 +3,7 @@ use std::ffi::c_void;
 use nu_plugin::{
     DynamicCompletionCall, EngineInterface, EvaluatedCall, PluginCommand, SimplePluginCommand,
 };
-use nu_protocol::engine::{ArgType, ExperimentalMarker};
+use nu_protocol::engine::ArgType;
 use nu_protocol::{
     Category, DynamicSuggestion, LabeledError, Signature, SyntaxShape, Type, Value, record,
 };
@@ -178,7 +178,7 @@ fn list_object_directory(dir_path: &str, resolve_links: bool) -> Result<Vec<ObjE
         }
     }
 
-    entries.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    entries.sort_by_key(|a| a.name.to_lowercase());
     Ok(entries)
 }
 
@@ -289,7 +289,7 @@ impl SimplePluginCommand for WinObj {
         _engine: &EngineInterface,
         call: DynamicCompletionCall,
         arg_type: ArgType,
-        _experimental: ExperimentalMarker,
+        _experimental: crate::complete::CompletionMarker,
     ) -> Option<Vec<DynamicSuggestion>> {
         match arg_type {
             ArgType::Positional(0) => complete_nt_path(&positional_prefix(&call, 0)),

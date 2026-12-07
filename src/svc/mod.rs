@@ -5,7 +5,7 @@ use std::time::Duration;
 use nu_plugin::{
     DynamicCompletionCall, EngineInterface, EvaluatedCall, PluginCommand, SimplePluginCommand,
 };
-use nu_protocol::engine::{ArgType, ExperimentalMarker};
+use nu_protocol::engine::ArgType;
 use nu_protocol::{
     Category, DynamicSuggestion, LabeledError, Signature, Span, SyntaxShape, Type, Value, record,
 };
@@ -225,7 +225,7 @@ impl SimplePluginCommand for SvcLs {
         _engine: &EngineInterface,
         _call: DynamicCompletionCall,
         arg_type: ArgType,
-        _experimental: ExperimentalMarker,
+        _experimental: crate::complete::CompletionMarker,
     ) -> Option<Vec<DynamicSuggestion>> {
         match arg_type {
             ArgType::Flag(f) if f == "state" => static_suggestions(SVC_STATES),
@@ -285,7 +285,7 @@ impl SimplePluginCommand for SvcGet {
         _engine: &EngineInterface,
         call: DynamicCompletionCall,
         arg_type: ArgType,
-        _experimental: ExperimentalMarker,
+        _experimental: crate::complete::CompletionMarker,
     ) -> Option<Vec<DynamicSuggestion>> {
         match arg_type {
             ArgType::Positional(0) => complete_service_name(&positional_prefix(&call, 0)),
@@ -363,7 +363,7 @@ impl SimplePluginCommand for SvcStart {
         _engine: &EngineInterface,
         call: DynamicCompletionCall,
         arg_type: ArgType,
-        _experimental: ExperimentalMarker,
+        _experimental: crate::complete::CompletionMarker,
     ) -> Option<Vec<DynamicSuggestion>> {
         match arg_type {
             ArgType::Positional(0) => complete_service_name(&positional_prefix(&call, 0)),
@@ -434,7 +434,7 @@ impl SimplePluginCommand for SvcStop {
         _engine: &EngineInterface,
         call: DynamicCompletionCall,
         arg_type: ArgType,
-        _experimental: ExperimentalMarker,
+        _experimental: crate::complete::CompletionMarker,
     ) -> Option<Vec<DynamicSuggestion>> {
         match arg_type {
             ArgType::Positional(0) => complete_service_name(&positional_prefix(&call, 0)),
@@ -499,7 +499,7 @@ impl SimplePluginCommand for SvcRestart {
         _engine: &EngineInterface,
         call: DynamicCompletionCall,
         arg_type: ArgType,
-        _experimental: ExperimentalMarker,
+        _experimental: crate::complete::CompletionMarker,
     ) -> Option<Vec<DynamicSuggestion>> {
         match arg_type {
             ArgType::Positional(0) => complete_service_name(&positional_prefix(&call, 0)),

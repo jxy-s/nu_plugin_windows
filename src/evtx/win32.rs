@@ -118,11 +118,10 @@ fn render_event_xml(event: EVT_HANDLE) -> Option<String> {
             &mut prop_count,
         )
     };
-    if let Err(err) = first {
-        if err.code() != ERROR_INSUFFICIENT_BUFFER.to_hresult() {
+    if let Err(err) = first
+        && err.code() != ERROR_INSUFFICIENT_BUFFER.to_hresult() {
             return None;
         }
-    }
     if used == 0 {
         return None;
     }
@@ -169,9 +168,7 @@ impl PublisherCache {
                     .map(EvtHandle)
             }
         });
-        let Some(pub_handle) = meta.as_ref() else {
-            return None;
-        };
+        let pub_handle = meta.as_ref()?;
 
         let mut used = 0u32;
         let first = unsafe {
@@ -185,11 +182,10 @@ impl PublisherCache {
                 &mut used,
             )
         };
-        if let Err(err) = first {
-            if err.code() != ERROR_INSUFFICIENT_BUFFER.to_hresult() {
+        if let Err(err) = first
+            && err.code() != ERROR_INSUFFICIENT_BUFFER.to_hresult() {
                 return None;
             }
-        }
         if used == 0 {
             return None;
         }
@@ -320,11 +316,10 @@ impl Iterator for EvtQueryIter {
             if self.signals.interrupted() {
                 return None;
             }
-            if let Some(rem) = self.remaining {
-                if rem == 0 {
+            if let Some(rem) = self.remaining
+                && rem == 0 {
                     return None;
                 }
-            }
 
             let event = match self.pending.next() {
                 Some(e) => e,

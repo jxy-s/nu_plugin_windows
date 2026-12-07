@@ -161,21 +161,18 @@ pub fn parse_code_str(raw: &str) -> Result<u32, String> {
     if s.len() == 8
         && s.chars().all(|c| c.is_ascii_hexdigit())
         && matches!(s.as_bytes()[0], b'8' | b'9' | b'a'..=b'f' | b'A'..=b'F')
-    {
-        if let Ok(val) = u32::from_str_radix(&s, 16) {
+        && let Ok(val) = u32::from_str_radix(&s, 16) {
             return Ok(val);
         }
-    }
 
     if let Ok(val) = s.parse::<u32>() {
         return Ok(val);
     }
 
-    if s.chars().all(|c| c.is_ascii_hexdigit()) {
-        if let Ok(val) = u32::from_str_radix(&s, 16) {
+    if s.chars().all(|c| c.is_ascii_hexdigit())
+        && let Ok(val) = u32::from_str_radix(&s, 16) {
             return Ok(val);
         }
-    }
 
     Err(format!(
         "could not parse '{raw}' as a 32-bit error code (expected decimal, signed int, or 0x hex)"

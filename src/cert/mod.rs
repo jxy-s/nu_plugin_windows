@@ -3,7 +3,7 @@ mod win32;
 use nu_plugin::{
     DynamicCompletionCall, EngineInterface, EvaluatedCall, PluginCommand, SimplePluginCommand,
 };
-use nu_protocol::engine::{ArgType, ExperimentalMarker};
+use nu_protocol::engine::ArgType;
 use nu_protocol::{Category, DynamicSuggestion, LabeledError, Signature, SyntaxShape, Type, Value};
 
 use crate::WindowsPlugin;
@@ -108,7 +108,7 @@ impl SimplePluginCommand for CertLs {
         _engine: &EngineInterface,
         call: DynamicCompletionCall,
         arg_type: ArgType,
-        _experimental: ExperimentalMarker,
+        _experimental: crate::complete::CompletionMarker,
     ) -> Option<Vec<DynamicSuggestion>> {
         match arg_type {
             ArgType::Positional(0) => complete_store_name(&call),
@@ -219,7 +219,7 @@ impl SimplePluginCommand for CertGet {
         _engine: &EngineInterface,
         call: DynamicCompletionCall,
         arg_type: ArgType,
-        _experimental: ExperimentalMarker,
+        _experimental: crate::complete::CompletionMarker,
     ) -> Option<Vec<DynamicSuggestion>> {
         match arg_type {
             ArgType::Flag(f) if f == "store" => complete_store_name(&call),
@@ -280,7 +280,7 @@ impl SimplePluginCommand for CertStores {
         _engine: &EngineInterface,
         _call: DynamicCompletionCall,
         arg_type: ArgType,
-        _experimental: ExperimentalMarker,
+        _experimental: crate::complete::CompletionMarker,
     ) -> Option<Vec<DynamicSuggestion>> {
         match arg_type {
             ArgType::Flag(f) if f == "location" => static_suggestions(CERT_LOCATIONS),

@@ -3,7 +3,7 @@ mod win32;
 use nu_plugin::{
     DynamicCompletionCall, EngineInterface, EvaluatedCall, PluginCommand, SimplePluginCommand,
 };
-use nu_protocol::engine::{ArgType, ExperimentalMarker};
+use nu_protocol::engine::ArgType;
 use nu_protocol::{
     Category, DynamicSuggestion, LabeledError, Record, Signature, Span, SyntaxShape, Type, Value,
     record,
@@ -115,7 +115,7 @@ pub fn complete_reg_path(prefix: &str, view: RegView) -> Option<Vec<DynamicSugge
         })
         .collect();
 
-    matches.sort_by(|a, b| a.value.to_lowercase().cmp(&b.value.to_lowercase()));
+    matches.sort_by_key(|a| a.value.to_lowercase());
     Some(matches)
 }
 
@@ -276,7 +276,7 @@ impl SimplePluginCommand for RegLs {
         _engine: &EngineInterface,
         call: DynamicCompletionCall,
         arg_type: ArgType,
-        _experimental: ExperimentalMarker,
+        _experimental: crate::complete::CompletionMarker,
     ) -> Option<Vec<DynamicSuggestion>> {
         match arg_type {
             ArgType::Positional(0) => {
@@ -427,7 +427,7 @@ impl SimplePluginCommand for RegGet {
         _engine: &EngineInterface,
         call: DynamicCompletionCall,
         arg_type: ArgType,
-        _experimental: ExperimentalMarker,
+        _experimental: crate::complete::CompletionMarker,
     ) -> Option<Vec<DynamicSuggestion>> {
         match arg_type {
             ArgType::Positional(0) => {
@@ -567,7 +567,7 @@ impl SimplePluginCommand for RegSet {
         _engine: &EngineInterface,
         call: DynamicCompletionCall,
         arg_type: ArgType,
-        _experimental: ExperimentalMarker,
+        _experimental: crate::complete::CompletionMarker,
     ) -> Option<Vec<DynamicSuggestion>> {
         match arg_type {
             ArgType::Positional(0) => {
@@ -830,7 +830,7 @@ impl SimplePluginCommand for RegRm {
         _engine: &EngineInterface,
         call: DynamicCompletionCall,
         arg_type: ArgType,
-        _experimental: ExperimentalMarker,
+        _experimental: crate::complete::CompletionMarker,
     ) -> Option<Vec<DynamicSuggestion>> {
         match arg_type {
             ArgType::Positional(0) => {
@@ -960,7 +960,7 @@ impl SimplePluginCommand for RegFind {
         _engine: &EngineInterface,
         call: DynamicCompletionCall,
         arg_type: ArgType,
-        _experimental: ExperimentalMarker,
+        _experimental: crate::complete::CompletionMarker,
     ) -> Option<Vec<DynamicSuggestion>> {
         match arg_type {
             ArgType::Positional(0) => {
@@ -1051,11 +1051,10 @@ fn walk_find(
         }
     }
 
-    if let Some(max) = opts.max_depth {
-        if depth >= max {
+    if let Some(max) = opts.max_depth
+        && depth >= max {
             return Ok(());
         }
-    }
 
     let subkeys = match key.enum_subkeys() {
         Ok(s) => s,
@@ -1193,8 +1192,7 @@ mod tests {
         let mut test = PluginTest::new("windows", WindowsPlugin.into()).unwrap();
         let err = test
             .eval(r"reg rm -k -r HKCU\Software")
-            .err()
-            .expect("shallow recursive delete without --force must fail");
+            .expect_err("shallow recursive delete without --force must fail");
         assert!(
             err.to_string().contains("--force"),
             "unexpected error: {err}"
@@ -1205,8 +1203,7 @@ mod tests {
     fn reg_set_rejects_negative_int_without_type() {
         let span = nu_protocol::Span::test_data();
         let err = super::nu_value_to_reg_data(&nu_protocol::Value::int(-1, span), None)
-            .err()
-            .expect("negative int without --type must fail");
+            .expect_err("negative int without --type must fail");
         assert!(
             err.msg.contains("--type"),
             "unexpected error: {}",

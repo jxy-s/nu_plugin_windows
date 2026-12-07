@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use nu_plugin::{
     DynamicCompletionCall, EngineInterface, EvaluatedCall, PluginCommand, SimplePluginCommand,
 };
-use nu_protocol::engine::{ArgType, ExperimentalMarker};
+use nu_protocol::engine::ArgType;
 use nu_protocol::{
     Category, DynamicSuggestion, LabeledError, PipelineData, Signature, Span, SyntaxShape, Type,
     Value, record,
@@ -415,19 +415,17 @@ fn extract_strings(
                 if start.is_none() {
                     start = Some(i);
                 }
-            } else if let Some(s) = start.take() {
-                if i - s >= min_len {
+            } else if let Some(s) = start.take()
+                && i - s >= min_len {
                     let text = String::from_utf8_lossy(&bytes[s..i]).into_owned();
                     out.push((base_offset + s, "ascii", text));
                 }
-            }
         }
-        if let Some(s) = start {
-            if bytes.len() - s >= min_len {
+        if let Some(s) = start
+            && bytes.len() - s >= min_len {
                 let text = String::from_utf8_lossy(&bytes[s..]).into_owned();
                 out.push((base_offset + s, "ascii", text));
             }
-        }
     }
 
     if matches!(encoding, StringEncoding::Both | StringEncoding::Utf16) {
@@ -454,11 +452,10 @@ fn extract_strings(
                 }
                 i += 2;
             }
-            if let Some(s) = start {
-                if cur.len() >= min_len {
+            if let Some(s) = start
+                && cur.len() >= min_len {
                     out.push((base_offset + s, "utf16", cur));
                 }
-            }
         }
     }
 
@@ -609,7 +606,7 @@ impl SimplePluginCommand for PeStrings {
         _engine: &EngineInterface,
         _call: DynamicCompletionCall,
         arg_type: ArgType,
-        _experimental: ExperimentalMarker,
+        _experimental: crate::complete::CompletionMarker,
     ) -> Option<Vec<DynamicSuggestion>> {
         match arg_type {
             ArgType::Flag(f) if f == "encoding" => static_suggestions(STRING_ENCODINGS),

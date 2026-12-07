@@ -193,8 +193,8 @@ pub fn list_classes(
                         Some(&mut flavor),
                     )
                 };
-                if res.is_ok() {
-                    if let Value::String { val: name, .. } =
+                if res.is_ok()
+                    && let Value::String { val: name, .. } =
                         variant_to_nu_value(&val, cim_type, Span::unknown(), 0)
                     {
                         let matches = match &needle {
@@ -205,7 +205,6 @@ pub fn list_classes(
                             names.push(name);
                         }
                     }
-                }
             }
             if hr == HRESULT(WBEM_S_TIMEDOUT.0) {
                 continue;
@@ -340,11 +339,10 @@ fn decode_cim_string(s: &str, cim_type: i32, span: Span) -> Value {
         if let Ok(v) = s.parse::<u64>() {
             return Value::int(v as i64, span);
         }
-    } else if base_cim == CIM_SINT64.0 {
-        if let Ok(v) = s.parse::<i64>() {
+    } else if base_cim == CIM_SINT64.0
+        && let Ok(v) = s.parse::<i64>() {
             return Value::int(v, span);
         }
-    }
     Value::string(s.to_string(), span)
 }
 

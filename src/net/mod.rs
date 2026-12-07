@@ -3,7 +3,7 @@ mod win32;
 use nu_plugin::{
     DynamicCompletionCall, EngineInterface, EvaluatedCall, PluginCommand, SimplePluginCommand,
 };
-use nu_protocol::engine::{ArgType, ExperimentalMarker};
+use nu_protocol::engine::ArgType;
 use nu_protocol::{
     Category, DynamicSuggestion, LabeledError, Signature, SyntaxShape, Type, Value, record,
 };
@@ -103,16 +103,12 @@ impl SimplePluginCommand for NetConnections {
         let rows: Vec<Value> = conns
             .into_iter()
             .filter(|c| {
-                if let Some(p) = pid_filter {
-                    if c.pid != p {
+                if let Some(p) = pid_filter
+                    && c.pid != p {
                         return false;
                     }
-                }
                 if listening_only {
-                    match c.state {
-                        Some("listen") | None => true,
-                        _ => false,
-                    }
+                    matches!(c.state, Some("listen") | None)
                 } else {
                     true
                 }
@@ -155,7 +151,7 @@ impl SimplePluginCommand for NetConnections {
         _engine: &EngineInterface,
         _call: DynamicCompletionCall,
         arg_type: ArgType,
-        _experimental: ExperimentalMarker,
+        _experimental: crate::complete::CompletionMarker,
     ) -> Option<Vec<DynamicSuggestion>> {
         match arg_type {
             ArgType::Flag(f) if f == "proto" => static_suggestions(PROTO_SUGGESTIONS),

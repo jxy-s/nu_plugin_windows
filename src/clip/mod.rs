@@ -3,7 +3,7 @@ mod win32;
 use nu_plugin::{
     DynamicCompletionCall, EngineInterface, EvaluatedCall, PluginCommand, SimplePluginCommand,
 };
-use nu_protocol::engine::{ArgType, ExperimentalMarker};
+use nu_protocol::engine::ArgType;
 use nu_protocol::{
     Category, DynamicSuggestion, LabeledError, PipelineData, Signature, Span, SyntaxShape, Type,
     Value, record,
@@ -111,7 +111,7 @@ impl SimplePluginCommand for Clip {
         _engine: &EngineInterface,
         _call: DynamicCompletionCall,
         arg_type: ArgType,
-        _experimental: ExperimentalMarker,
+        _experimental: crate::complete::CompletionMarker,
     ) -> Option<Vec<DynamicSuggestion>> {
         match arg_type {
             ArgType::Flag(f) if f == "format" => static_suggestions(CLIP_FORMATS),
@@ -128,11 +128,10 @@ fn format_for_clipboard(
     explicit_fmt: Option<&str>,
     span: Span,
 ) -> Result<String, LabeledError> {
-    if explicit_fmt.is_none() {
-        if let Value::String { val, .. } = input {
+    if explicit_fmt.is_none()
+        && let Value::String { val, .. } = input {
             return Ok(val.clone());
         }
-    }
 
     let fmt = explicit_fmt.unwrap_or("md").trim().to_ascii_lowercase();
     let decl_name = format!("to {fmt}");
@@ -326,7 +325,7 @@ impl SimplePluginCommand for ClipSet {
         _engine: &EngineInterface,
         _call: DynamicCompletionCall,
         arg_type: ArgType,
-        _experimental: ExperimentalMarker,
+        _experimental: crate::complete::CompletionMarker,
     ) -> Option<Vec<DynamicSuggestion>> {
         match arg_type {
             ArgType::Flag(f) if f == "format" => static_suggestions(CLIP_FORMATS),

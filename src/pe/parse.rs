@@ -103,7 +103,7 @@ fn validate_pe_alignment(
 pub fn parse_pe(bytes: &[u8]) -> Result<PeSummary, String> {
     if bytes.len() >= 64 {
         let e_lfanew = u32::from_le_bytes([bytes[60], bytes[61], bytes[62], bytes[63]]);
-        if e_lfanew % 4 != 0 {
+        if !e_lfanew.is_multiple_of(4) {
             return Err(format!(
                 "malformed PE binary: unaligned PE header offset ({e_lfanew:#x})"
             ));
@@ -364,8 +364,8 @@ fn extract_pe64(pe: pelite::pe64::PeFile<'_>, bytes: &[u8]) -> PeSummary {
     extract_delay_imports64(pe, &mut imports, &mut imports_truncated);
 
     let mut exports = Vec::new();
-    if let Ok(exp) = pe.exports() {
-        if let Ok(by) = exp.by() {
+    if let Ok(exp) = pe.exports()
+        && let Ok(by) = exp.by() {
             let base = by.ordinal_base() as u32;
             let funcs = by.functions();
             let mut names_by_idx: Vec<Option<String>> = vec![None; funcs.len()];
@@ -409,7 +409,6 @@ fn extract_pe64(pe: pelite::pe64::PeFile<'_>, bytes: &[u8]) -> PeSummary {
                 });
             }
         }
-    }
 
     let pdb = pe.debug().ok().and_then(|dbg| {
         dbg.iter().find_map(|entry| {
@@ -502,8 +501,8 @@ fn extract_pe32(pe: pelite::pe32::PeFile<'_>, bytes: &[u8]) -> PeSummary {
     extract_delay_imports32(pe, &mut imports, &mut imports_truncated);
 
     let mut exports = Vec::new();
-    if let Ok(exp) = pe.exports() {
-        if let Ok(by) = exp.by() {
+    if let Ok(exp) = pe.exports()
+        && let Ok(by) = exp.by() {
             let base = by.ordinal_base() as u32;
             let funcs = by.functions();
             let mut names_by_idx: Vec<Option<String>> = vec![None; funcs.len()];
@@ -547,7 +546,6 @@ fn extract_pe32(pe: pelite::pe32::PeFile<'_>, bytes: &[u8]) -> PeSummary {
                 });
             }
         }
-    }
 
     let pdb = pe.debug().ok().and_then(|dbg| {
         dbg.iter().find_map(|entry| {

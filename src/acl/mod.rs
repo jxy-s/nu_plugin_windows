@@ -5,13 +5,15 @@ use std::path::{Path, PathBuf};
 use nu_plugin::{
     DynamicCompletionCall, EngineInterface, EvaluatedCall, PluginCommand, SimplePluginCommand,
 };
-use nu_protocol::engine::{ArgType, ExperimentalMarker};
+use nu_protocol::engine::ArgType;
 use nu_protocol::{
     Category, DynamicSuggestion, LabeledError, Signature, Span, SyntaxShape, Type, Value, record,
 };
 
 use crate::WindowsPlugin;
-use crate::complete::{flag_value, positional_prefix, static_suggestions};
+#[cfg(any(feature = "reg", feature = "svc"))]
+use crate::complete::positional_prefix;
+use crate::complete::{flag_value, static_suggestions};
 use crate::win_util::win32_code_error;
 
 use win32::{ObjectKind, get_acl, list_ads};
@@ -31,8 +33,8 @@ fn resolve_file_path(
     raw: &str,
     span: Span,
 ) -> Result<PathBuf, LabeledError> {
-    if raw == "~" || raw.starts_with("~/") || raw.starts_with("~\\") {
-        if let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
+    if (raw == "~" || raw.starts_with("~/") || raw.starts_with("~\\"))
+        && let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
             let rest = raw.trim_start_matches('~').trim_start_matches(['/', '\\']);
             let mut pb = PathBuf::from(home);
             if !rest.is_empty() {
@@ -40,7 +42,6 @@ fn resolve_file_path(
             }
             return Ok(pb);
         }
-    }
     let p = Path::new(raw);
     if p.is_absolute() {
         return Ok(p.to_path_buf());
@@ -134,7 +135,7 @@ impl SimplePluginCommand for AclGet {
         _engine: &EngineInterface,
         call: DynamicCompletionCall,
         arg_type: ArgType,
-        _experimental: ExperimentalMarker,
+        _experimental: crate::complete::CompletionMarker,
     ) -> Option<Vec<DynamicSuggestion>> {
         match arg_type {
             ArgType::Flag(f) if f == "type" => static_suggestions(ACL_TYPES),

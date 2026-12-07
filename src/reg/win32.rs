@@ -338,7 +338,7 @@ impl RegValueData {
 
 fn decode_utf16_le(bytes: &[u8]) -> String {
     let units: Vec<u16> = bytes
-        .chunks_exact(2)
+        .as_chunks::<2>().0.iter()
         .map(|c| u16::from_le_bytes([c[0], c[1]]))
         .collect();
     from_wide_slice(&units)
@@ -346,7 +346,7 @@ fn decode_utf16_le(bytes: &[u8]) -> String {
 
 fn decode_multi_sz(bytes: &[u8]) -> Vec<String> {
     let units: Vec<u16> = bytes
-        .chunks_exact(2)
+        .as_chunks::<2>().0.iter()
         .map(|c| u16::from_le_bytes([c[0], c[1]]))
         .collect();
 

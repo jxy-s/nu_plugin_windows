@@ -2,6 +2,10 @@ use nu_plugin::DynamicCompletionCall;
 use nu_protocol::DynamicSuggestion;
 use nu_protocol::ast::{Expr, Expression};
 
+/// Scoped alias for Nushell's `ExperimentalMarker` required by `get_dynamic_completion`.
+#[allow(deprecated)]
+pub type CompletionMarker = nu_protocol::engine::ExperimentalMarker;
+
 /// Extract a string literal/path/int from an AST expression, stripping Nushell's completion
 /// placeholder character if `strip` is set and `pos` falls inside the expression span.
 pub fn extract_expr_string(expr: &Expression, strip: bool, pos: usize) -> Option<String> {
@@ -52,11 +56,10 @@ pub fn flag_value(call: &DynamicCompletionCall, long: &str, short: Option<&str>)
     if let Some(expr) = call.call.get_flag_expr(long) {
         return extract_expr_string(expr, false, 0);
     }
-    if let Some(s) = short {
-        if let Some(expr) = call.call.get_flag_expr(s) {
+    if let Some(s) = short
+        && let Some(expr) = call.call.get_flag_expr(s) {
             return extract_expr_string(expr, false, 0);
         }
-    }
     None
 }
 

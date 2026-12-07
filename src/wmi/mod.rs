@@ -6,7 +6,7 @@ use std::sync::{Mutex, OnceLock};
 use nu_plugin::{
     DynamicCompletionCall, EngineInterface, EvaluatedCall, PluginCommand, SimplePluginCommand,
 };
-use nu_protocol::engine::{ArgType, ExperimentalMarker};
+use nu_protocol::engine::ArgType;
 use nu_protocol::{Category, DynamicSuggestion, LabeledError, Signature, SyntaxShape, Type, Value};
 
 use crate::WindowsPlugin;
@@ -34,11 +34,10 @@ fn cached_wmi_classes(namespace: &str) -> Vec<String> {
     static CACHE: OnceLock<Mutex<HashMap<String, Vec<String>>>> = OnceLock::new();
     let map = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     let key = namespace.to_ascii_lowercase();
-    if let Ok(guard) = map.lock() {
-        if let Some(cached) = guard.get(&key) {
+    if let Ok(guard) = map.lock()
+        && let Some(cached) = guard.get(&key) {
             return cached.clone();
         }
-    }
     let classes = list_classes(namespace.to_string(), None, None).unwrap_or_default();
     if let Ok(mut guard) = map.lock() {
         guard.insert(key, classes.clone());
@@ -146,7 +145,7 @@ impl SimplePluginCommand for WmiQuery {
         _engine: &EngineInterface,
         _call: DynamicCompletionCall,
         arg_type: ArgType,
-        _experimental: ExperimentalMarker,
+        _experimental: crate::complete::CompletionMarker,
     ) -> Option<Vec<DynamicSuggestion>> {
         match arg_type {
             ArgType::Flag(f) if f == "namespace" => static_suggestions(WMI_NAMESPACES),
@@ -259,7 +258,7 @@ impl SimplePluginCommand for WmiGet {
         _engine: &EngineInterface,
         call: DynamicCompletionCall,
         arg_type: ArgType,
-        _experimental: ExperimentalMarker,
+        _experimental: crate::complete::CompletionMarker,
     ) -> Option<Vec<DynamicSuggestion>> {
         match arg_type {
             ArgType::Positional(0) => complete_wmi_class(&call),
@@ -338,7 +337,7 @@ impl SimplePluginCommand for WmiClasses {
         _engine: &EngineInterface,
         _call: DynamicCompletionCall,
         arg_type: ArgType,
-        _experimental: ExperimentalMarker,
+        _experimental: crate::complete::CompletionMarker,
     ) -> Option<Vec<DynamicSuggestion>> {
         match arg_type {
             ArgType::Flag(f) if f == "namespace" => static_suggestions(WMI_NAMESPACES),

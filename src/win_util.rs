@@ -60,6 +60,10 @@ impl AlignedBuf {
         self.byte_len
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.byte_len == 0
+    }
+
     pub fn as_ptr(&self) -> *const u8 {
         self.words.as_ptr().cast::<u8>()
     }
@@ -415,7 +419,7 @@ pub fn kernel_object_types() -> &'static std::collections::HashMap<u16, String> 
 #[cfg(any(feature = "proc", feature = "winobj"))]
 pub fn complete_kernel_object_types() -> Option<Vec<nu_protocol::DynamicSuggestion>> {
     let mut names: Vec<&String> = kernel_object_types().values().collect();
-    names.sort_by(|a, b| a.to_lowercase().cmp(&b.to_lowercase()));
+    names.sort_by_key(|a| a.to_lowercase());
     Some(
         names
             .into_iter()

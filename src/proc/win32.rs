@@ -710,20 +710,17 @@ pub fn list_handles(opts: &HandleQueryOptions) -> Result<Vec<HandleInfo>, String
     for i in 0..count {
         let entry = unsafe { &*base_ptr.add(i) };
         let entry_pid = entry.unique_process_id as u32;
-        if let Some(want_pid) = opts.pid {
-            if entry_pid != want_pid {
+        if let Some(want_pid) = opts.pid
+            && entry_pid != want_pid {
                 continue;
             }
-        }
 
         // Fast-path skip when type index is already known not to match `--type`.
-        if let Some(ref want_type) = type_needle {
-            if let Some(cached_ty) = type_cache.get(&entry.object_type_index) {
-                if !cached_ty.eq_ignore_ascii_case(want_type) {
+        if let Some(ref want_type) = type_needle
+            && let Some(cached_ty) = type_cache.get(&entry.object_type_index)
+                && !cached_ty.eq_ignore_ascii_case(want_type) {
                     continue;
                 }
-            }
-        }
 
         let is_self = entry_pid == self_pid;
         let mut dup_guard: Option<WinHandle> = None;
@@ -772,12 +769,11 @@ pub fn list_handles(opts: &HandleQueryOptions) -> Result<Vec<HandleInfo>, String
             format!("Type({})", entry.object_type_index)
         };
 
-        if let Some(ref want_type) = type_needle {
-            if !obj_type.eq_ignore_ascii_case(want_type) {
+        if let Some(ref want_type) = type_needle
+            && !obj_type.eq_ignore_ascii_case(want_type) {
                 drop(dup_guard);
                 continue;
             }
-        }
 
         let name = match inspect_handle {
             Some(h) if obj_type == "File" => {
@@ -869,23 +865,21 @@ pub fn close_remote_handle(
     };
 
     let live_type = types.get(&live_type_idx).map(String::as_str);
-    if let Some(want_type) = expected_type {
-        if let Some(lt) = live_type {
-            if !lt.eq_ignore_ascii_case(want_type) {
+    if let Some(want_type) = expected_type
+        && let Some(lt) = live_type
+            && !lt.eq_ignore_ascii_case(want_type) {
                 return Err(format!(
                     "handle {handle_val:#X} in PID {pid} type changed (expected '{want_type}', found '{lt}')"
                 ));
             }
-        }
-    }
 
     let proc_raw = unsafe { OpenProcess(PROCESS_DUP_HANDLE, false, pid) }
         .map_err(|e| format!("failed to open PID {pid} with PROCESS_DUP_HANDLE: {e}"))?;
     let proc_guard = WinHandle(proc_raw);
 
     // Unelevated, the kernel zeros `entry.object`. Re-resolve and compare the live name when available.
-    if !obj_verified {
-        if let Some(want_name) = expected_name {
+    if !obj_verified
+        && let Some(want_name) = expected_name {
             let current_proc = unsafe { GetCurrentProcess() };
             let mut dup = HANDLE::default();
             let dup_ok = unsafe {
@@ -914,7 +908,6 @@ pub fn close_remote_handle(
                 }
             }
         }
-    }
 
     let ok = unsafe {
         DuplicateHandle(

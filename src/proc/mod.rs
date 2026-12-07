@@ -3,7 +3,7 @@ mod win32;
 use nu_plugin::{
     DynamicCompletionCall, EngineInterface, EvaluatedCall, PluginCommand, SimplePluginCommand,
 };
-use nu_protocol::engine::{ArgType, ExperimentalMarker};
+use nu_protocol::engine::ArgType;
 use nu_protocol::{
     Category, DynamicSuggestion, LabeledError, Signature, Span, SyntaxShape, Type, Value, record,
 };
@@ -247,7 +247,7 @@ impl SimplePluginCommand for ProcTokens {
         _engine: &EngineInterface,
         call: DynamicCompletionCall,
         arg_type: ArgType,
-        _experimental: ExperimentalMarker,
+        _experimental: crate::complete::CompletionMarker,
     ) -> Option<Vec<DynamicSuggestion>> {
         match arg_type {
             ArgType::Positional(0) => complete_pid(&call),
@@ -319,7 +319,7 @@ impl SimplePluginCommand for ProcModules {
         _engine: &EngineInterface,
         call: DynamicCompletionCall,
         arg_type: ArgType,
-        _experimental: ExperimentalMarker,
+        _experimental: crate::complete::CompletionMarker,
     ) -> Option<Vec<DynamicSuggestion>> {
         match arg_type {
             ArgType::Positional(0) => complete_pid(&call),
@@ -430,7 +430,7 @@ impl SimplePluginCommand for ProcHandles {
         _engine: &EngineInterface,
         call: DynamicCompletionCall,
         arg_type: ArgType,
-        _experimental: ExperimentalMarker,
+        _experimental: crate::complete::CompletionMarker,
     ) -> Option<Vec<DynamicSuggestion>> {
         match arg_type {
             ArgType::Positional(0) => complete_pid(&call),
@@ -613,7 +613,7 @@ impl SimplePluginCommand for ProcCloseHandle {
         _engine: &EngineInterface,
         call: DynamicCompletionCall,
         arg_type: ArgType,
-        _experimental: ExperimentalMarker,
+        _experimental: crate::complete::CompletionMarker,
     ) -> Option<Vec<DynamicSuggestion>> {
         match arg_type {
             ArgType::Positional(0) => complete_pid(&call),
@@ -790,7 +790,7 @@ mod tests {
             .expect("spawn ping.exe");
         let child_pid = child.id();
 
-        let result = (|| {
+        {
             // Find the temp file handle in the child process.
             let opts = super::win32::HandleQueryOptions {
                 pid: Some(child_pid),
@@ -800,8 +800,8 @@ mod tests {
             };
             let mut found = None;
             for _ in 0..20 {
-                if let Ok(handles) = super::win32::list_handles(&opts) {
-                    if let Some(h) = handles.into_iter().find(|h| {
+                if let Ok(handles) = super::win32::list_handles(&opts)
+                    && let Some(h) = handles.into_iter().find(|h| {
                         h.name
                             .as_deref()
                             .map(|n| n.to_ascii_lowercase().contains(&tmp_name.to_ascii_lowercase()))
@@ -810,7 +810,6 @@ mod tests {
                         found = Some(h);
                         break;
                     }
-                }
                 std::thread::sleep(std::time::Duration::from_millis(50));
             }
             let target = found.expect("child process should hold temp file handle");
@@ -838,11 +837,11 @@ mod tests {
                 Some(target_name),
             )
             .expect("closing matching handle should succeed");
-        })();
+        };
 
         let _ = child.kill();
         let _ = child.wait();
         let _ = std::fs::remove_file(&tmp_path);
-        result
+        
     }
 }

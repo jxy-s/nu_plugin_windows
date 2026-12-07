@@ -258,20 +258,18 @@ fn parse_system_attrs(tag: &str, e: &quick_xml::events::BytesStart<'_>, out: &mu
     match tag {
         "Provider" => {
             for attr in e.attributes().flatten() {
-                if attr.key.as_ref() == b"Name" {
-                    if let Ok(v) = attr.unescape_value() {
+                if attr.key.as_ref() == b"Name"
+                    && let Ok(v) = attr.unescape_value() {
                         out.provider = v.into_owned();
                     }
-                }
             }
         }
         "TimeCreated" => {
             for attr in e.attributes().flatten() {
-                if attr.key.as_ref() == b"SystemTime" {
-                    if let Ok(v) = attr.unescape_value() {
+                if attr.key.as_ref() == b"SystemTime"
+                    && let Ok(v) = attr.unescape_value() {
                         out.time = DateTime::parse_from_rfc3339(v.as_ref()).ok();
                     }
-                }
             }
         }
         "Execution" => {
@@ -280,11 +278,10 @@ fn parse_system_attrs(tag: &str, e: &quick_xml::events::BytesStart<'_>, out: &mu
                     if let Ok(v) = attr.unescape_value() {
                         out.pid = v.parse().ok();
                     }
-                } else if attr.key.as_ref() == b"ThreadID" {
-                    if let Ok(v) = attr.unescape_value() {
+                } else if attr.key.as_ref() == b"ThreadID"
+                    && let Ok(v) = attr.unescape_value() {
                         out.tid = v.parse().ok();
                     }
-                }
             }
         }
         _ => {}
